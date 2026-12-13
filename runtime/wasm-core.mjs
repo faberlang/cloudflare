@@ -4,13 +4,15 @@
 const UTF8_DECODER = new TextDecoder("utf-8", { ignoreBOM: true });
 const BYTE_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const UTF8_ENCODER = new TextEncoder();
+const SURROGATE_RE = /[\uD800-\uDFFF]/;
 
-function createTextStore(getMemory) {
+function createTextStore(getMemory, decodedMemCache = new Map()) {
   const strings = [""]; // handle 0 = ""
   const byValue = new Map([["", 0]]);
+  const memHandles = new Map();
 
   function intern(str) {
-    const s = String(str);
+    const s = typeof str === "string" ? str : String(str);
     const existing = byValue.get(s);
     if (existing !== undefined) return existing;
     const id = strings.length;
@@ -25,13 +27,33 @@ function createTextStore(getMemory) {
   }
 
   function readMem(ptr, len) {
+    const p = ptr >>> 0;
+    const l = len >>> 0;
+    if (l === 0) return "";
+    const key = p * 4294967296 + l;
+    let s = decodedMemCache.get(key);
+    if (s !== undefined) return s;
     const mem = getMemory();
     if (!mem) throw new Error("wasm module does not export linear memory");
-    const bytes = new Uint8Array(mem.buffer, ptr >>> 0, len >>> 0);
-    return UTF8_DECODER.decode(bytes);
+    const bytes = new Uint8Array(mem.buffer, p, l);
+    s = UTF8_DECODER.decode(bytes);
+    decodedMemCache.set(key, s);
+    return s;
   }
 
-  return { intern, read, readMem };
+  function internMem(ptr, len) {
+    const p = ptr >>> 0;
+    const l = len >>> 0;
+    if (l === 0) return 0;
+    const key = p * 4294967296 + l;
+    const cached = memHandles.get(key);
+    if (cached !== undefined) return cached;
+    const id = intern(readMem(p, l));
+    memHandles.set(key, id);
+    return id;
+  }
+
+  return { intern, internMem, read, readMem };
 }
 
 function createHandleTable() {
@@ -78,7 +100,8 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
   let activeOnDiagnostic = onDiagnostic;
   let activeAnswer = null;
   const getMemory = () => instanceRef?.exports?.memory ?? null;
-  let texts = createTextStore(getMemory);
+  const decodedMemCache = new Map();
+  let texts = createTextStore(getMemory, decodedMemCache);
   let handles = createHandleTable();
   let displayTokens = { true: "true", false: "false", none: "none", tuple: "tuple" };
   let errActive = 0;
@@ -265,7 +288,7 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
 
     // --- Text literal & full string operations (GAP-HOST-1) ---
     __faber_rt_v1_text_from_mem(ptr, len) {
-      return texts.intern(texts.readMem(ptr, len));
+      return texts.internMem(ptr, len);
     },
     __faber_rt_v1_text_from_i64(v) {
       return texts.intern(v.toString());
@@ -321,10 +344,11 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
       for (let i = 0; i < n; ++i) dst.push(src[i]);
     },
     __faber_rt_v1_text_length(h) {
-      return BigInt([...texts.read(h)].length);
+      const s = texts.read(h);
+      return BigInt(SURROGATE_RE.test(s) ? [...s].length : s.length);
     },
     __faber_rt_v1_text_is_empty(h) {
-      return [...texts.read(h)].length === 0 ? 1 : 0;
+      return texts.read(h).length === 0 ? 1 : 0;
     },
     __faber_rt_v1_text_uppercase(h) {
       return texts.intern(texts.read(h).toUpperCase());
@@ -348,9 +372,17 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
       return texts.intern(texts.read(h).split(texts.read(fromH)).join(texts.read(toH)));
     },
     __faber_rt_v1_text_slice(h, start, end) {
-      const chars = [...texts.read(h)];
+      const str = texts.read(h);
       const s = Number(start);
       const e = Number(end);
+      if (!SURROGATE_RE.test(str)) {
+        if (s < 0 || e < s || e > str.length) {
+          if (raiseHostError("string slice out of bounds")) return 0;
+          throw new Error(`string slice out of bounds: ${s}..${e} (len ${str.length})`);
+        }
+        return texts.intern(str.slice(s, e));
+      }
+      const chars = [...str];
       if (s < 0 || e < s || e > chars.length) {
         if (raiseHostError("string slice out of bounds")) return 0;
         throw new Error(`string slice out of bounds: ${s}..${e} (len ${chars.length})`);
@@ -797,7 +829,7 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
   }
 
   function createSession({ routes: sessionRoutes = null, onDiagnostic: sessionDiag = null } = {}) {
-    const sTexts = createTextStore(getMemory);
+    const sTexts = createTextStore(getMemory, decodedMemCache);
     const sHandles = createHandleTable();
     const sDisplayTokens = { true: "true", false: "false", none: "none", tuple: "tuple" };
     let sErrActive = 0;
