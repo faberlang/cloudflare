@@ -1,7 +1,9 @@
 // Unified zero-dependency JS host runtime for `faber-emit-wasm`.
 // Shared by `browser.mjs` and `host.mjs` so browser and Node hosts never drift.
 
-const UTF8_DECODER = new TextDecoder("utf-8");
+const UTF8_DECODER = new TextDecoder("utf-8", { ignoreBOM: true });
+const BYTE_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const UTF8_ENCODER = new TextEncoder();
 
 function createTextStore(getMemory) {
   const strings = [""]; // handle 0 = ""
@@ -179,6 +181,18 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
     onDiagnostic(String(line));
   }
 
+  // Keep common widened intermediates inline. Odd i64 values are handles,
+  // even ones carry a signed 63-bit integer. No Number conversion of payloads.
+  function packWide(value, width) {
+    const v = BigInt.asIntN(width, value);
+    if (BigInt.asIntN(63, v) === v) return v << 1n;
+    return (BigInt(handles.alloc({ kind: "wide", value: v })) << 1n) | 1n;
+  }
+
+  function unpackWide(bits) {
+    return bits & 1n ? handles.get(Number(bits >> 1n)).value : bits >> 1n;
+  }
+
   const rtV1 = {
     // --- Diagnostics, printing, assertions, traps ---
     __faber_rt_v1_set_display_tokens(tTrue, tFalse, tNone, tTuple) {
@@ -270,6 +284,39 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
       const sa = texts.read(a);
       const sb = texts.read(b);
       return sa < sb ? -1 : sa > sb ? 1 : 0;
+    },
+    __faber_rt_v1_word_text(v, width) {
+      if (width === 8) return texts.intern("0x" + v.toString(16).padStart(2, "0"));
+      return texts.intern(BigInt.asUintN(64, v).toString());
+    },
+    __faber_rt_v1_checked_unsigned(v, width) {
+      if (BigInt.asUintN(width, v) === v) return v;
+      if (raiseHostError("integer out of range")) return 0n;
+      throw new RangeError("integer out of range");
+    },
+    __faber_rt_v1_text_bytes(h) {
+      const items = Array.from(UTF8_ENCODER.encode(texts.read(h)), BigInt);
+      return handles.alloc({ kind: "array", elemKind: 1, items });
+    },
+    __faber_rt_v1_bytes_text(h) {
+      const bytes = Uint8Array.from(handles.get(h).items, Number);
+      try {
+        return texts.intern(BYTE_DECODER.decode(bytes));
+      } catch (error) {
+        if (raiseHostError("invalid UTF-8")) return 0;
+        throw error;
+      }
+    },
+    __faber_rt_v1_array_lookup(h, idx) {
+      const { items, elemKind } = handles.get(h);
+      const present = idx >= 0n && idx < items.length;
+      return handles.alloc({ kind: "option", elemKind, present, value: present ? items[Number(idx)] : 0n });
+    },
+    __faber_rt_v1_array_extend(h, other) {
+      const dst = handles.get(h).items;
+      const src = handles.get(other).items;
+      const n = src.length;
+      for (let i = 0; i < n; ++i) dst.push(src[i]);
     },
     __faber_rt_v1_text_length(h) {
       return BigInt([...texts.read(h)].length);
@@ -538,6 +585,47 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
     },
 
     // --- Arbitrary-precision integers (inf) ---
+    __faber_rt_v1_wide_parse(h, width) {
+      return packWide(BigInt(texts.read(h)), width);
+    },
+    __faber_rt_v1_wide_int(v) {
+      return packWide(v, 64);
+    },
+    __faber_rt_v1_wide_text(bits) {
+      return texts.intern(unpackWide(bits).toString());
+    },
+    __faber_rt_v1_wide_narrow(bits, width) {
+      const v = unpackWide(bits);
+      if (BigInt.asIntN(width, v) !== v) {
+        if (raiseHostError("integer out of range")) return 0n;
+        throw new RangeError("integer out of range");
+      }
+      return width > 64 ? bits : v;
+    },
+    __faber_rt_v1_wide_op(lhs, rhs, op, width) {
+      const a = unpackWide(lhs);
+      const b = unpackWide(rhs);
+      // Same operation numbers as the corresponding Wasm i64 instructions.
+      switch (op) {
+        case 0x50: return a < b ? -1n : a > b ? 1n : 0n;
+        case 0x7c: return packWide(a + b, width);
+        case 0x7d: return packWide(a - b, width);
+        case 0x7e: return packWide(a * b, width);
+        case 0x7f:
+        case 0x81: {
+          const r = a % b;
+          const adjust = r !== 0n && (r < 0n) !== (b < 0n);
+          const q = a / b - (adjust ? 1n : 0n);
+          return packWide(op === 0x7f ? q : a - q * b, width);
+        }
+        case 0x83: return packWide(a & b, width);
+        case 0x84: return packWide(a | b, width);
+        case 0x85: return packWide(a ^ b, width);
+        case 0x86: return packWide(b >= width ? 0n : a << b, width);
+        case 0x87: return packWide(a >> b, width);
+        default: throw new Error("unknown wide integer operation");
+      }
+    },
     __faber_rt_v1_inf_int(v) {
       return handles.alloc({ kind: "inf", value: BigInt(v) });
     },
