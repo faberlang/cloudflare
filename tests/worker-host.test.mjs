@@ -25,13 +25,13 @@ function createMockD1() {
         async run() {
           if (/^INSERT INTO notes/i.test(sql)) {
             const id = nextId++;
-            rows.push({ id, title: String(bound[0] ?? "") });
+            rows.push({ id, title: String(bound[0] ?? ""), tag: bound.length > 1 ? bound[1] : null });
             return { success: true, meta: { changes: 1, last_row_id: id } };
           }
           throw new Error(`unexpected D1 exec SQL: ${sql}`);
         },
         async all() {
-          if (/^SELECT id, title FROM notes/i.test(sql)) {
+          if (/^SELECT id, title, tag FROM notes/i.test(sql)) {
             return { results: rows.map((r) => ({ ...r })) };
           }
           throw new Error(`unexpected D1 query SQL: ${sql}`);
@@ -94,8 +94,8 @@ const rBad = await worker.fetch(
 );
 assert.equal(rBad.status, 400);
 
-// 3. D1 insert + list round-trip
-const rCreate = await worker.fetch(
+// 3. Typed / nullable D1 insert + list round-trip (null tag + string tag)
+const rCreate1 = await worker.fetch(
   new Request("https://demo.workers.dev/api/notes", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -103,15 +103,29 @@ const rCreate = await worker.fetch(
   }),
   env,
 );
-assert.equal(rCreate.status, 201);
-assert.deepEqual(await rCreate.json(), { ok: true, id: 1 });
+assert.equal(rCreate1.status, 201);
+assert.deepEqual(await rCreate1.json(), { ok: true, id: 1 });
+
+const rCreate2 = await worker.fetch(
+  new Request("https://demo.workers.dev/api/notes", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title: "With tag", tag: "v1" }),
+  }),
+  env,
+);
+assert.equal(rCreate2.status, 201);
+assert.deepEqual(await rCreate2.json(), { ok: true, id: 2 });
 
 const rList = await worker.fetch(new Request("https://demo.workers.dev/api/notes"), env);
 assert.equal(rList.status, 200);
 const listed = await rList.json();
 assert.equal(listed.ok, true);
-assert.equal(listed.count, 1);
-assert.deepEqual(listed.rows, [{ id: 1, title: "Ship Wasm Worker" }]);
+assert.equal(listed.count, 2);
+assert.deepEqual(listed.rows, [
+  { id: 1, title: "Ship Wasm Worker", tag: null },
+  { id: 2, title: "With tag", tag: "v1" },
+]);
 
 // 4. Missing D1 binding fails closed with 500
 const rNoDb = await worker.fetch(new Request("https://demo.workers.dev/api/notes"), {});
@@ -140,4 +154,53 @@ const r404 = await worker.fetch(new Request("https://demo.workers.dev/missing"),
 assert.equal(r404.status, 404);
 assert.equal(await r404.text(), "Not found: /missing");
 
-console.log(`[PASS] cloudflare-host.mjs + hello-worker (${wasmBytes.length}B app.wasm): 7/7 routes verified`);
+// 8. Chained Web Crypto HMAC-SHA256 sign -> verify + clock + CSPRNG + base64url + url_encode + origin
+const rCrypto = await worker.fetch(new Request("https://demo.workers.dev/api/crypto/roundtrip"), env);
+assert.equal(rCrypto.status, 200);
+assert.deepEqual(await rCrypto.json(), {
+  verified: true,
+  nonce_len: 16,
+  origin: "https://demo.workers.dev",
+  url_enc: "a%20b%2Fc",
+  decoded_ok: true,
+});
+
+// 9. Canonical JSON + Web Crypto Ed25519 SPKI PEM verification (valid + tampered)
+const kp = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+const spki = new Uint8Array(await crypto.subtle.exportKey("spki", kp.publicKey));
+const pem = `-----BEGIN PUBLIC KEY-----\n${Buffer.from(spki).toString("base64")}\n-----END PUBLIC KEY-----`;
+const unsignedCanonical = '{"a":1,"z":"ok"}';
+const sigBytes = new Uint8Array(
+  await crypto.subtle.sign("Ed25519", kp.privateKey, new TextEncoder().encode(unsignedCanonical)),
+);
+const sigB64 = Buffer.from(sigBytes).toString("base64");
+
+const rEdValid = await worker.fetch(
+  new Request("https://demo.workers.dev/api/crypto/ed25519", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      public_key_pem: pem,
+      evidence: { z: "ok", a: 1, signature: { alg: "ed25519", value: sigB64 } },
+    }),
+  }),
+  env,
+);
+assert.equal(rEdValid.status, 200);
+assert.deepEqual(await rEdValid.json(), { valid: true, canonical: unsignedCanonical });
+
+const rEdTampered = await worker.fetch(
+  new Request("https://demo.workers.dev/api/crypto/ed25519", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      public_key_pem: pem,
+      evidence: { z: "tampered", a: 1, signature: { alg: "ed25519", value: sigB64 } },
+    }),
+  }),
+  env,
+);
+assert.equal(rEdTampered.status, 200);
+assert.deepEqual(await rEdTampered.json(), { valid: false, canonical: '{"a":1,"z":"tampered"}' });
+
+console.log(`[PASS] cloudflare-host.mjs + hello-worker (${wasmBytes.length}B app.wasm): 9/9 suites verified`);

@@ -52,7 +52,29 @@ fn handle_notes_post() → void {
         return
     }
 
-    d1.exec("INSERT INTO notes (title) VALUES (?)", [title], "notes:created")
+    let bool has_tag ← cf.json_has(body, "tag")
+    let string tag_json ← when has_tag then cf.json_quote(cf.json_get(body, "tag")) else "null"
+    let string params ← «[§,§]»(cf.json_quote(title), tag_json)
+    d1.exec_json("INSERT INTO notes (title, tag) VALUES (?, ?)", params, "notes:created")
+}
+
+fn handle_crypto_roundtrip() → void {
+    let string nonce ← cf.random_hex(8)
+    let int now_sec ← cf.now_s()
+    let string payload ← cf.base64url_encode(«{"nonce":§,"ts":§}»(cf.json_quote(nonce), now_sec))
+    cf.state_set("payload", payload)
+    cf.state_set("nonce", nonce)
+    cf.hmac_sha256_b64url("demo-session-secret-0123456789", payload, "crypto:signed")
+}
+
+fn handle_ed25519_verify() → void {
+    let string body ← cf.req_body()
+    let string pem ← cf.json_get(body, "public_key_pem")
+    let string sig ← cf.json_get(body, "evidence.signature.value")
+    let string ev ← cf.json_get(body, "evidence")
+    let string canonical ← cf.json_canonical_without(ev, "signature")
+    cf.state_set("canonical", canonical)
+    cf.ed25519_verify_pem(pem, sig, canonical, "ed:done")
 }
 
 fn handle_proxy(string item_id) → void {
@@ -69,7 +91,12 @@ fn dispatch_get(string path) → void {
     }
 
     if path ≡ "/api/notes" {
-        d1.query("SELECT id, title FROM notes ORDER BY id ASC", [], "notes:listed")
+        d1.query("SELECT id, title, tag FROM notes ORDER BY id ASC", [], "notes:listed")
+        return
+    }
+
+    if path ≡ "/api/crypto/roundtrip" {
+        handle_crypto_roundtrip()
         return
     }
 
@@ -100,6 +127,11 @@ fn on_request(string raw_path) → void {
 
     if method ≡ "POST" and path ≡ "/api/notes" {
         handle_notes_post()
+        return
+    }
+
+    if method ≡ "POST" and path ≡ "/api/crypto/ed25519" {
+        handle_ed25519_verify()
         return
     }
 
@@ -139,6 +171,38 @@ fn on_proxy_done(string res_json) → void {
             cf.json_quote(upstream_body)
         )
     )
+}
+
+@ answer 'crypto:signed'
+fn on_crypto_signed(string sig_b64url) → void {
+    let string payload ← cf.state_get("payload")
+    cf.state_set("sig", sig_b64url)
+    cf.hmac_sha256_verify_b64url("demo-session-secret-0123456789", payload, sig_b64url, "crypto:verified")
+}
+
+@ answer 'crypto:verified'
+fn on_crypto_verified(string ok_str) → void {
+    let string payload ← cf.state_get("payload")
+    let string decoded ← cf.base64url_decode(payload)
+    let string nonce ← cf.state_get("nonce")
+    let string origin ← cf.req_origin()
+    let string encoded ← cf.url_encode("a b/c")
+    cf.respond_json(
+        200,
+        «{"verified":§,"nonce_len":§,"origin":§,"url_enc":§,"decoded_ok":§}»(
+            ok_str,
+            nonce.length(),
+            cf.json_quote(origin),
+            cf.json_quote(encoded),
+            cf.timing_safe_eq(cf.json_get(decoded, "nonce"), nonce)
+        )
+    )
+}
+
+@ answer 'ed:done'
+fn on_ed_done(string ok_str) → void {
+    let string canonical ← cf.state_get("canonical")
+    cf.respond_json(200, «{"valid":§,"canonical":§}»(ok_str, cf.json_quote(canonical)))
 }
 
 main {

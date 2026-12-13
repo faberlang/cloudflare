@@ -24,6 +24,11 @@ fn req_url() → string {
 }
 
 @ public
+fn req_origin() → string {
+    return call 'runtime:cf_req_origin' ↦ string
+}
+
+@ public
 fn req_path() → string {
     return call 'runtime:cf_req_path' ↦ string
 }
@@ -148,4 +153,90 @@ fn json_has(string json_str, string dot_path) → bool {
 fn json_quote(string s) → string {
     let string escaped ← s.replace("\\", "\\\\").replace(«"», «\"»).replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
     return «"§"»(escaped)
+}
+
+@ public
+fn json_canonical(string json_str) → string {
+    return call 'runtime:cf_json_canonical' ([json_str, ""]) ↦ string
+}
+
+@ public
+fn json_canonical_without(string json_str, string omit_key) → string {
+    return call 'runtime:cf_json_canonical' ([json_str, omit_key]) ↦ string
+}
+
+# --- Host clock, CSPRNG, URL & Base64URL encoding ---------------------
+
+@ public
+fn now_ms() → int {
+    return call 'runtime:cf_now_ms' ↦ int
+}
+
+@ public
+fn now_s() → int {
+    return call 'runtime:cf_now_s' ↦ int
+}
+
+@ public
+fn now_iso() → string {
+    return call 'runtime:cf_now_iso' ↦ string
+}
+
+@ public
+fn random_hex(int byte_len) → string {
+    return call 'runtime:cf_random_hex' (byte_len) ↦ string
+}
+
+@ public
+fn url_encode(string s) → string {
+    return call 'runtime:cf_url_encode' (s) ↦ string
+}
+
+@ public
+fn url_decode(string s) → string {
+    return call 'runtime:cf_url_decode' (s) ↦ string
+}
+
+@ public
+fn base64url_encode(string s) → string {
+    return call 'runtime:cf_b64url_encode' (s) ↦ string
+}
+
+@ public
+fn base64url_decode(string s) → string {
+    return call 'runtime:cf_b64url_decode' (s) ↦ string
+}
+
+@ public
+fn timing_safe_eq(string a, string b) → bool {
+    return call 'runtime:cf_timing_safe_eq' ([a, b]) ↦ bool
+}
+
+# --- Web Crypto bridge (`crypto.subtle`) ------------------------------
+# Async Workers Web Crypto bridge for SHA-256, HMAC-SHA256, and Ed25519
+# (SPKI PEM). Results are delivered to `@ answer '<done_route>'`.
+
+@ public
+fn sha256_hex(string data, string done_route) → void {
+    return call 'runtime:cf_crypto_sha256' ([data, done_route]) ↦ void
+}
+
+@ public
+fn hmac_sha256_hex(string secret, string data, string done_route) → void {
+    return call 'runtime:cf_crypto_hmac_hex' ([secret, data, done_route]) ↦ void
+}
+
+@ public
+fn hmac_sha256_b64url(string secret, string data, string done_route) → void {
+    return call 'runtime:cf_crypto_hmac_b64url' ([secret, data, done_route]) ↦ void
+}
+
+@ public
+fn hmac_sha256_verify_b64url(string secret, string data, string sig_b64url, string done_route) → void {
+    return call 'runtime:cf_crypto_hmac_verify_b64url' ([secret, data, sig_b64url, done_route]) ↦ void
+}
+
+@ public
+fn ed25519_verify_pem(string public_key_pem, string sig_b64, string message, string done_route) → void {
+    return call 'runtime:cf_crypto_ed25519_verify' ([public_key_pem, sig_b64, message, done_route]) ↦ void
 }
