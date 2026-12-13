@@ -157,6 +157,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
   const fetchImpl = options.fetchImpl ?? ((...args) => globalThis.fetch(...args));
   const onDiagnostic = options.onDiagnostic ?? ((line) => console.log(line));
   const emitServerTiming = options.serverTiming !== false;
+  let sharedHost = null;
 
   return {
     async fetch(request, env = {}, ctx = undefined) {
@@ -251,8 +252,12 @@ export function createCloudflareWorker(wasmModule, options = {}) {
 
         let inst;
         try {
-          const initStart = performance.now();
-          inst = instantiateFaber(wasmModule, {
+          if (!sharedHost) {
+            const initStart = performance.now();
+            sharedHost = instantiateFaber(wasmModule, { onDiagnostic });
+            wasmInitMs = Math.max(0, performance.now() - initStart);
+          }
+          inst = sharedHost.createSession({
             onDiagnostic,
             routes: () => ({
               // --- Request inspection ---
@@ -333,6 +338,31 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                     };
                     if (init.method !== "GET" && init.method !== "HEAD" && fBody) {
                       init.body = fBody;
+                    }
+                    const res = await fetchImpl(targetUrl, init);
+                    const text = await res.text();
+                    return JSON.stringify({ ok: res.ok, status: res.status, body: text, error: "" });
+                  } catch (err) {
+                    return JSON.stringify({
+                      ok: false,
+                      status: 0,
+                      body: "",
+                      error: err instanceof Error ? err.message : String(err),
+                    });
+                  }
+                }, doneRoute, "fetch");
+              },
+              "runtime:cf_fetch_cached": (rawArgs) => {
+                const [targetUrl = "", headersJson = "", ttlStr = "30", doneRoute = ""] = unpackArgList(rawArgs);
+                const ttl = Math.max(0, Number.parseInt(ttlStr, 10) || 0);
+                runAsyncOp(async () => {
+                  try {
+                    const init = {
+                      method: "GET",
+                      headers: parseHeadersJson(headersJson),
+                    };
+                    if (ttl > 0) {
+                      init.cf = { cacheTtl: ttl, cacheEverything: true };
                     }
                     const res = await fetchImpl(targetUrl, init);
                     const text = await res.text();
@@ -734,7 +764,6 @@ export function createCloudflareWorker(wasmModule, options = {}) {
               },
             }),
           });
-          wasmInitMs = Math.max(0, performance.now() - initStart);
 
           // Optional `ctx` reference kept available for future waitUntil extensions.
           void ctx;
