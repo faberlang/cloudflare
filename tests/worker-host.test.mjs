@@ -203,4 +203,17 @@ const rEdTampered = await worker.fetch(
 assert.equal(rEdTampered.status, 200);
 assert.deepEqual(await rEdTampered.json(), { valid: false, canonical: '{"a":1,"z":"tampered"}' });
 
-console.log(`[PASS] cloudflare-host.mjs + hello-worker (${wasmBytes.length}B app.wasm): 9/9 suites verified`);
+// 10. Server-Timing header reports wasm_init, handler, crypto/d1/fetch, and total
+const stCrypto = rEdValid.headers.get("server-timing") ?? "";
+assert.ok(stCrypto.includes("wasm_init;dur="), `expected wasm_init in ${stCrypto}`);
+assert.ok(stCrypto.includes("handler;dur="), `expected handler in ${stCrypto}`);
+assert.ok(stCrypto.includes("crypto;dur="), `expected crypto in ${stCrypto}`);
+assert.ok(stCrypto.includes("total;dur="), `expected total in ${stCrypto}`);
+
+const rNoTiming = await createCloudflareWorker(wasmModule, { serverTiming: false }).fetch(
+  new Request("https://demo.workers.dev/health"),
+  env,
+);
+assert.equal(rNoTiming.headers.get("server-timing"), null);
+
+console.log(`[PASS] cloudflare-host.mjs + hello-worker (${wasmBytes.length}B app.wasm): 10/10 suites verified`);

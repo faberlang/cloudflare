@@ -156,9 +156,11 @@ export function createCloudflareWorker(wasmModule, options = {}) {
   const entryRoute = options.entryRoute ?? "http:request";
   const fetchImpl = options.fetchImpl ?? ((...args) => globalThis.fetch(...args));
   const onDiagnostic = options.onDiagnostic ?? ((line) => console.log(line));
+  const emitServerTiming = options.serverTiming !== false;
 
   return {
     async fetch(request, env = {}, ctx = undefined) {
+      const reqStart = performance.now();
       const url = new URL(request.url);
       const method = request.method.toUpperCase();
       const bodyText = method === "GET" || method === "HEAD" ? "" : await request.text();
@@ -167,6 +169,35 @@ export function createCloudflareWorker(wasmModule, options = {}) {
 
       let settled = false;
       let pendingAsync = 0;
+      let wasmInitMs = 0;
+      let handlerMs = 0;
+      let activeHandlerStart = 0;
+      const ioStats = {
+        fetch: { count: 0, ms: 0 },
+        d1: { count: 0, ms: 0 },
+        crypto: { count: 0, ms: 0 },
+      };
+
+      const buildServerTiming = () => {
+        const totalMs = Math.max(0, performance.now() - reqStart);
+        const liveHandlerMs =
+          handlerMs + (activeHandlerStart > 0 ? Math.max(0, performance.now() - activeHandlerStart) : 0);
+        const parts = [
+          `wasm_init;dur=${wasmInitMs.toFixed(1)}`,
+          `handler;dur=${liveHandlerMs.toFixed(1)}`,
+        ];
+        if (ioStats.fetch.count > 0) {
+          parts.push(`fetch;dur=${ioStats.fetch.ms.toFixed(1)};desc="${ioStats.fetch.count} subreq"`);
+        }
+        if (ioStats.d1.count > 0) {
+          parts.push(`d1;dur=${ioStats.d1.ms.toFixed(1)};desc="${ioStats.d1.count} queries"`);
+        }
+        if (ioStats.crypto.count > 0) {
+          parts.push(`crypto;dur=${ioStats.crypto.ms.toFixed(1)};desc="${ioStats.crypto.count} ops"`);
+        }
+        parts.push(`total;dur=${totalMs.toFixed(1)}`);
+        return parts.join(", ");
+      };
 
       return new Promise((resolve, reject) => {
         const settleResponse = (response) => {
@@ -186,13 +217,24 @@ export function createCloudflareWorker(wasmModule, options = {}) {
           }
         };
 
-        const runAsyncOp = (work, doneRoute) => {
+        const runAsyncOp = (work, doneRoute, category = "") => {
           pendingAsync += 1;
+          const opStart = performance.now();
           Promise.resolve()
             .then(work)
             .then((payload) => {
+              if (category && ioStats[category]) {
+                ioStats[category].count += 1;
+                ioStats[category].ms += Math.max(0, performance.now() - opStart);
+              }
               if (!settled && doneRoute) {
-                inst.answer(doneRoute, payload);
+                activeHandlerStart = performance.now();
+                try {
+                  inst.answer(doneRoute, payload);
+                } finally {
+                  handlerMs += Math.max(0, performance.now() - activeHandlerStart);
+                  activeHandlerStart = 0;
+                }
               }
             })
             .catch((err) => {
@@ -209,6 +251,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
 
         let inst;
         try {
+          const initStart = performance.now();
           inst = instantiateFaber(wasmModule, {
             onDiagnostic,
             routes: () => ({
@@ -247,6 +290,9 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                 const status = Number.parseInt(statusStr, 10) || 200;
                 if (contentType && !responseHeaders.has("content-type")) {
                   responseHeaders.set("content-type", contentType);
+                }
+                if (emitServerTiming) {
+                  responseHeaders.append("server-timing", buildServerTiming());
                 }
                 const noBody = status === 204 || status === 304 || method === "HEAD";
                 settleResponse(new Response(noBody ? null : body, { status, headers: responseHeaders }));
@@ -299,7 +345,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                       error: err instanceof Error ? err.message : String(err),
                     });
                   }
-                }, doneRoute);
+                }, doneRoute, "fetch");
               },
 
               // --- Cloudflare D1 ---
@@ -328,7 +374,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                       error: err instanceof Error ? err.message : String(err),
                     });
                   }
-                }, doneRoute);
+                }, doneRoute, "d1");
               },
               "runtime:cf_d1_first": (rawArgs) => {
                 const [binding = "DB", sql = "", doneRoute = "", ...params] = unpackArgList(rawArgs);
@@ -359,7 +405,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                       error: err instanceof Error ? err.message : String(err),
                     });
                   }
-                }, doneRoute);
+                }, doneRoute, "d1");
               },
               "runtime:cf_d1_exec": (rawArgs) => {
                 const [binding = "DB", sql = "", doneRoute = "", ...params] = unpackArgList(rawArgs);
@@ -391,7 +437,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                       error: err instanceof Error ? err.message : String(err),
                     });
                   }
-                }, doneRoute);
+                }, doneRoute, "d1");
               },
               "runtime:cf_d1_query_json": (rawArgs) => {
                 const [binding = "DB", sql = "", paramsJson = "[]", doneRoute = ""] = unpackArgList(rawArgs);
@@ -422,7 +468,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                       error: err instanceof Error ? err.message : String(err),
                     });
                   }
-                }, doneRoute);
+                }, doneRoute, "d1");
               },
               "runtime:cf_d1_first_json": (rawArgs) => {
                 const [binding = "DB", sql = "", paramsJson = "[]", doneRoute = ""] = unpackArgList(rawArgs);
@@ -457,7 +503,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                       error: err instanceof Error ? err.message : String(err),
                     });
                   }
-                }, doneRoute);
+                }, doneRoute, "d1");
               },
               "runtime:cf_d1_exec_json": (rawArgs) => {
                 const [binding = "DB", sql = "", paramsJson = "[]", doneRoute = ""] = unpackArgList(rawArgs);
@@ -493,7 +539,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                       error: err instanceof Error ? err.message : String(err),
                     });
                   }
-                }, doneRoute);
+                }, doneRoute, "d1");
               },
               "runtime:cf_d1_batch_json": (rawArgs) => {
                 const [binding = "DB", statementsJson = "[]", doneRoute = ""] = unpackArgList(rawArgs);
@@ -542,7 +588,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                       error: err instanceof Error ? err.message : String(err),
                     });
                   }
-                }, doneRoute);
+                }, doneRoute, "d1");
               },
 
               // --- Host clock, CSPRNG, encoding & timing-safe eq ---
@@ -579,7 +625,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                 runAsyncOp(async () => {
                   const digest = await crypto.subtle.digest("SHA-256", UTF8_ENCODER.encode(data));
                   return bytesToHex(new Uint8Array(digest));
-                }, doneRoute);
+                }, doneRoute, "crypto");
               },
               "runtime:cf_crypto_hmac_hex": (rawArgs) => {
                 const [secret = "", data = "", doneRoute = ""] = unpackArgList(rawArgs);
@@ -593,7 +639,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                   );
                   const mac = await crypto.subtle.sign("HMAC", key, UTF8_ENCODER.encode(data));
                   return bytesToHex(new Uint8Array(mac));
-                }, doneRoute);
+                }, doneRoute, "crypto");
               },
               "runtime:cf_crypto_hmac_b64url": (rawArgs) => {
                 const [secret = "", data = "", doneRoute = ""] = unpackArgList(rawArgs);
@@ -607,7 +653,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                   );
                   const mac = await crypto.subtle.sign("HMAC", key, UTF8_ENCODER.encode(data));
                   return bytesToBase64Url(new Uint8Array(mac));
-                }, doneRoute);
+                }, doneRoute, "crypto");
               },
               "runtime:cf_crypto_hmac_verify_b64url": (rawArgs) => {
                 const [secret = "", data = "", sigB64Url = "", doneRoute = ""] = unpackArgList(rawArgs);
@@ -623,7 +669,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                   );
                   const ok = await crypto.subtle.verify("HMAC", key, sigBytes, UTF8_ENCODER.encode(data));
                   return ok ? "true" : "false";
-                }, doneRoute);
+                }, doneRoute, "crypto");
               },
               "runtime:cf_crypto_ed25519_verify": (rawArgs) => {
                 const [pem = "", sigB64 = "", msg = "", doneRoute = ""] = unpackArgList(rawArgs);
@@ -644,7 +690,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                   } catch {
                     return "false";
                   }
-                }, doneRoute);
+                }, doneRoute, "crypto");
               },
 
               // --- Scratch state & logging ---
@@ -688,11 +734,18 @@ export function createCloudflareWorker(wasmModule, options = {}) {
               },
             }),
           });
+          wasmInitMs = Math.max(0, performance.now() - initStart);
 
           // Optional `ctx` reference kept available for future waitUntil extensions.
           void ctx;
 
-          inst.answer(entryRoute, url.pathname);
+          activeHandlerStart = performance.now();
+          try {
+            inst.answer(entryRoute, url.pathname);
+          } finally {
+            handlerMs += Math.max(0, performance.now() - activeHandlerStart);
+            activeHandlerStart = 0;
+          }
           checkUnresolved();
         } catch (err) {
           if (!settled) {
