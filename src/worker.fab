@@ -115,6 +115,11 @@ fn fetch_send(string method, string url, string headers_json, string body, strin
     return call 'runtime:cf_fetch' ([method, url, headers_json, body, done_route]) ↦ void
 }
 
+@ public
+fn fetch_get_cached(string url, string headers_json, int ttl_seconds, string done_route) → void {
+    return call 'runtime:cf_fetch_cached' ([url, headers_json, «§»(ttl_seconds), done_route]) ↦ void
+}
+
 # --- Per-request scratch state & logging ------------------------------
 
 @ public

@@ -75,10 +75,12 @@ function formatTemplate(template, args) {
 export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external = null, routes = null } = {}) {
   let instanceRef = null;
   let routeTable = null;
+  let activeOnDiagnostic = onDiagnostic;
+  let activeAnswer = null;
   const getMemory = () => instanceRef?.exports?.memory ?? null;
-  const texts = createTextStore(getMemory);
-  const handles = createHandleTable();
-  const displayTokens = { true: "true", false: "false", none: "none", tuple: "tuple" };
+  let texts = createTextStore(getMemory);
+  let handles = createHandleTable();
+  let displayTokens = { true: "true", false: "false", none: "none", tuple: "tuple" };
   let errActive = 0;
   let errPayload = 0n;
   let catchDepth = 0;
@@ -174,11 +176,11 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
     if (typeof handler !== "function") {
       throw new Error(`host route not implemented: ${route}`);
     }
-    return handler(opener, answer);
+    return handler(opener, activeAnswer ?? answer);
   }
 
   function emitLine(line) {
-    onDiagnostic(String(line));
+    activeOnDiagnostic(String(line));
   }
 
   // Keep common widened intermediates inline. Odd i64 values are handles,
@@ -794,6 +796,68 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
     return imports;
   }
 
+  function createSession({ routes: sessionRoutes = null, onDiagnostic: sessionDiag = null } = {}) {
+    const sTexts = createTextStore(getMemory);
+    const sHandles = createHandleTable();
+    const sDisplayTokens = { true: "true", false: "false", none: "none", tuple: "tuple" };
+    let sErrActive = 0;
+    let sErrPayload = 0n;
+    let sCatchDepth = 0;
+    let sRouteTable = null;
+
+    function withSession(fn) {
+      const prevTexts = texts;
+      const prevHandles = handles;
+      const prevRouteTable = routeTable;
+      const prevDiag = activeOnDiagnostic;
+      const prevAnswer = activeAnswer;
+      const prevDisplayTokens = displayTokens;
+      const prevErrActive = errActive;
+      const prevErrPayload = errPayload;
+      const prevCatchDepth = catchDepth;
+
+      texts = sTexts;
+      handles = sHandles;
+      routeTable = sRouteTable;
+      activeOnDiagnostic = sessionDiag ?? onDiagnostic;
+      activeAnswer = sessionAnswer;
+      displayTokens = sDisplayTokens;
+      errActive = sErrActive;
+      errPayload = sErrPayload;
+      catchDepth = sCatchDepth;
+      try {
+        return fn();
+      } finally {
+        sErrActive = errActive;
+        sErrPayload = errPayload;
+        sCatchDepth = catchDepth;
+        texts = prevTexts;
+        handles = prevHandles;
+        routeTable = prevRouteTable;
+        activeOnDiagnostic = prevDiag;
+        activeAnswer = prevAnswer;
+        displayTokens = prevDisplayTokens;
+        errActive = prevErrActive;
+        errPayload = prevErrPayload;
+        catchDepth = prevCatchDepth;
+      }
+    }
+
+    function sessionAnswer(route, payload = "") {
+      return withSession(() => answer(route, payload));
+    }
+
+    sRouteTable = typeof sessionRoutes === "function" ? sessionRoutes(sessionAnswer) : sessionRoutes;
+
+    return {
+      answer: sessionAnswer,
+      withSession,
+      texts: sTexts,
+      handles: sHandles,
+      exports: instanceRef?.exports,
+    };
+  }
+
   function instantiate(input) {
     if (input instanceof WebAssembly.Instance) {
       throw new TypeError("instantiateFaber does not accept an existing WebAssembly.Instance");
@@ -803,7 +867,7 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
     const importObject = buildImportsForModule(mod);
     const instance = new WebAssembly.Instance(mod, importObject);
     instanceRef = instance;
-    return { module: mod, instance, exports: instance.exports, answer, texts, handles };
+    return { module: mod, instance, exports: instance.exports, answer, texts, handles, createSession };
   }
 
   async function instantiateAsync(input) {
@@ -824,10 +888,10 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
     const importObject = buildImportsForModule(mod);
     const instance = await WebAssembly.instantiate(mod, importObject);
     instanceRef = instance;
-    return { module: mod, instance, exports: instance.exports, answer, texts, handles };
+    return { module: mod, instance, exports: instance.exports, answer, texts, handles, createSession };
   }
 
-  return { instantiate, instantiateAsync, answer, texts, handles };
+  return { instantiate, instantiateAsync, answer, texts, handles, createSession };
 }
 
 export function instantiateFaber(input, options = {}) {

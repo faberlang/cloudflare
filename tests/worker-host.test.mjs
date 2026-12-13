@@ -216,4 +216,15 @@ const rNoTiming = await createCloudflareWorker(wasmModule, { serverTiming: false
 );
 assert.equal(rNoTiming.headers.get("server-timing"), null);
 
-console.log(`[PASS] cloudflare-host.mjs + hello-worker (${wasmBytes.length}B app.wasm): 10/10 suites verified`);
+// 11. Warm Wasm instance reuse keeps concurrent requests fully isolated
+const [rConcA, rConcB] = await Promise.all([
+  worker.fetch(new Request("https://demo.workers.dev/api/proxy/item-alpha"), env),
+  worker.fetch(new Request("https://demo.workers.dev/api/proxy/item-beta"), env),
+]);
+assert.equal(rConcA.status, 200);
+assert.equal(rConcB.status, 200);
+assert.equal((await rConcA.json()).id, "item-alpha");
+assert.equal((await rConcB.json()).id, "item-beta");
+assert.ok((rConcB.headers.get("server-timing") ?? "").includes("wasm_init;dur=0.0"), "warm reuse skips Wasm instantiation");
+
+console.log(`[PASS] cloudflare-host.mjs + hello-worker (${wasmBytes.length}B app.wasm): 11/11 suites verified`);
