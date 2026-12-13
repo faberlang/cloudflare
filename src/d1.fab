@@ -58,3 +58,48 @@ fn exec_on(string binding, string sql, list<string> params, string done_route) �
 
     return call 'runtime:cf_d1_exec' (args) ↦ void
 }
+
+# --- Typed / nullable JSON-array parameter variants & batch -----------
+# `params_json` is a JSON array supporting null, int, float, bool, and string
+# values (e.g. `["run_1", null, 42, true]`). `statements_json` for `batch_json`
+# is a JSON array of `{"sql": "...", "params": [...]}` objects.
+
+@ public
+fn query_json(string sql, string params_json, string done_route) → void {
+    query_json_on("DB", sql, params_json, done_route)
+}
+
+@ public
+fn query_json_on(string binding, string sql, string params_json, string done_route) → void {
+    return call 'runtime:cf_d1_query_json' ([binding, sql, params_json, done_route]) ↦ void
+}
+
+@ public
+fn first_json(string sql, string params_json, string done_route) → void {
+    first_json_on("DB", sql, params_json, done_route)
+}
+
+@ public
+fn first_json_on(string binding, string sql, string params_json, string done_route) → void {
+    return call 'runtime:cf_d1_first_json' ([binding, sql, params_json, done_route]) ↦ void
+}
+
+@ public
+fn exec_json(string sql, string params_json, string done_route) → void {
+    exec_json_on("DB", sql, params_json, done_route)
+}
+
+@ public
+fn exec_json_on(string binding, string sql, string params_json, string done_route) → void {
+    return call 'runtime:cf_d1_exec_json' ([binding, sql, params_json, done_route]) ↦ void
+}
+
+@ public
+fn batch_json(string statements_json, string done_route) → void {
+    batch_json_on("DB", statements_json, done_route)
+}
+
+@ public
+fn batch_json_on(string binding, string statements_json, string done_route) → void {
+    return call 'runtime:cf_d1_batch_json' ([binding, statements_json, done_route]) ↦ void
+}

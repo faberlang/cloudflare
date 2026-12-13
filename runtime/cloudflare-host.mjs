@@ -7,6 +7,91 @@
 import { instantiateFaber } from "./wasm-core.mjs";
 
 const BLOCKED_JSON_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+
+function bytesToHex(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+function bytesToBase64Url(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64ToBytes(b64) {
+  const normalized = String(b64 ?? "").replace(/-/g, "+").replace(/_/g, "/").replace(/\s+/g, "");
+  if (!normalized || !/^[A-Za-z0-9+/=]+$/.test(normalized)) return null;
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  try {
+    const binary = atob(normalized + "=".repeat(padLen));
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function pemToDerBytes(pem) {
+  const body = String(pem ?? "")
+    .replace(/-----BEGIN [A-Z0-9 ]+-----/g, "")
+    .replace(/-----END [A-Z0-9 ]+-----/g, "")
+    .replace(/\s+/g, "");
+  return base64ToBytes(body);
+}
+
+function timingSafeEqualStr(a, b) {
+  const ab = UTF8_ENCODER.encode(String(a ?? ""));
+  const bb = UTF8_ENCODER.encode(String(b ?? ""));
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i += 1) {
+    diff |= ab[i] ^ bb[i];
+  }
+  return diff === 0;
+}
+
+function canonicalizeValue(value, omitTopKey = "") {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeValue(item)).join(",")}]`;
+  }
+  const keys = Object.keys(value)
+    .filter((k) => value[k] !== undefined && (!omitTopKey || k !== omitTopKey))
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalizeValue(value[k])}`).join(",")}}`;
+}
+
+function parseD1ParamsJson(paramsJson) {
+  if (!paramsJson) return { ok: true, params: [] };
+  try {
+    const parsed = JSON.parse(String(paramsJson));
+    if (!Array.isArray(parsed)) {
+      return { ok: false, error: "D1 params_json must be a JSON array" };
+    }
+    const params = parsed.map((v) => {
+      if (v === undefined || v === null) return null;
+      if (typeof v === "boolean") return v ? 1 : 0;
+      if (typeof v === "number" || typeof v === "string") return v;
+      return JSON.stringify(v);
+    });
+    return { ok: true, params };
+  } catch (err) {
+    return { ok: false, error: `invalid D1 params_json: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
 
 function resolveJsonPath(jsonStr, dotPath) {
   let current;
@@ -130,6 +215,7 @@ export function createCloudflareWorker(wasmModule, options = {}) {
               // --- Request inspection ---
               "runtime:cf_req_method": () => method,
               "runtime:cf_req_url": () => request.url,
+              "runtime:cf_req_origin": () => url.origin,
               "runtime:cf_req_path": () => url.pathname,
               "runtime:cf_req_query": () => (url.search.startsWith("?") ? url.search.slice(1) : url.search),
               "runtime:cf_req_query_param": (name) => url.searchParams.get(String(name ?? "")) ?? "",
@@ -307,6 +393,259 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                   }
                 }, doneRoute);
               },
+              "runtime:cf_d1_query_json": (rawArgs) => {
+                const [binding = "DB", sql = "", paramsJson = "[]", doneRoute = ""] = unpackArgList(rawArgs);
+                runAsyncOp(async () => {
+                  const db = env && !BLOCKED_JSON_KEYS.has(binding) ? env[binding] : null;
+                  if (!db || typeof db.prepare !== "function") {
+                    return JSON.stringify({
+                      ok: false,
+                      rows: [],
+                      count: 0,
+                      error: `D1 binding '${binding}' is not configured`,
+                    });
+                  }
+                  const parsed = parseD1ParamsJson(paramsJson);
+                  if (!parsed.ok) {
+                    return JSON.stringify({ ok: false, rows: [], count: 0, error: parsed.error });
+                  }
+                  try {
+                    const stmt = parsed.params.length ? db.prepare(sql).bind(...parsed.params) : db.prepare(sql);
+                    const res = await stmt.all();
+                    const rows = Array.isArray(res?.results) ? res.results : [];
+                    return JSON.stringify({ ok: true, rows, count: rows.length, error: "" });
+                  } catch (err) {
+                    return JSON.stringify({
+                      ok: false,
+                      rows: [],
+                      count: 0,
+                      error: err instanceof Error ? err.message : String(err),
+                    });
+                  }
+                }, doneRoute);
+              },
+              "runtime:cf_d1_first_json": (rawArgs) => {
+                const [binding = "DB", sql = "", paramsJson = "[]", doneRoute = ""] = unpackArgList(rawArgs);
+                runAsyncOp(async () => {
+                  const db = env && !BLOCKED_JSON_KEYS.has(binding) ? env[binding] : null;
+                  if (!db || typeof db.prepare !== "function") {
+                    return JSON.stringify({
+                      ok: false,
+                      found: false,
+                      row: null,
+                      error: `D1 binding '${binding}' is not configured`,
+                    });
+                  }
+                  const parsed = parseD1ParamsJson(paramsJson);
+                  if (!parsed.ok) {
+                    return JSON.stringify({ ok: false, found: false, row: null, error: parsed.error });
+                  }
+                  try {
+                    const stmt = parsed.params.length ? db.prepare(sql).bind(...parsed.params) : db.prepare(sql);
+                    const row = await stmt.first();
+                    return JSON.stringify({
+                      ok: true,
+                      found: row !== null && row !== undefined,
+                      row: row ?? null,
+                      error: "",
+                    });
+                  } catch (err) {
+                    return JSON.stringify({
+                      ok: false,
+                      found: false,
+                      row: null,
+                      error: err instanceof Error ? err.message : String(err),
+                    });
+                  }
+                }, doneRoute);
+              },
+              "runtime:cf_d1_exec_json": (rawArgs) => {
+                const [binding = "DB", sql = "", paramsJson = "[]", doneRoute = ""] = unpackArgList(rawArgs);
+                runAsyncOp(async () => {
+                  const db = env && !BLOCKED_JSON_KEYS.has(binding) ? env[binding] : null;
+                  if (!db || typeof db.prepare !== "function") {
+                    return JSON.stringify({
+                      ok: false,
+                      changes: 0,
+                      last_row_id: 0,
+                      error: `D1 binding '${binding}' is not configured`,
+                    });
+                  }
+                  const parsed = parseD1ParamsJson(paramsJson);
+                  if (!parsed.ok) {
+                    return JSON.stringify({ ok: false, changes: 0, last_row_id: 0, error: parsed.error });
+                  }
+                  try {
+                    const stmt = parsed.params.length ? db.prepare(sql).bind(...parsed.params) : db.prepare(sql);
+                    const res = await stmt.run();
+                    const meta = res?.meta ?? {};
+                    return JSON.stringify({
+                      ok: res?.success !== false,
+                      changes: Number(meta.changes ?? 0),
+                      last_row_id: Number(meta.last_row_id ?? 0),
+                      error: "",
+                    });
+                  } catch (err) {
+                    return JSON.stringify({
+                      ok: false,
+                      changes: 0,
+                      last_row_id: 0,
+                      error: err instanceof Error ? err.message : String(err),
+                    });
+                  }
+                }, doneRoute);
+              },
+              "runtime:cf_d1_batch_json": (rawArgs) => {
+                const [binding = "DB", statementsJson = "[]", doneRoute = ""] = unpackArgList(rawArgs);
+                runAsyncOp(async () => {
+                  const db = env && !BLOCKED_JSON_KEYS.has(binding) ? env[binding] : null;
+                  if (!db || typeof db.prepare !== "function" || typeof db.batch !== "function") {
+                    return JSON.stringify({
+                      ok: false,
+                      results: [],
+                      error: `D1 binding '${binding}' with batch() is not configured`,
+                    });
+                  }
+                  let specs;
+                  try {
+                    specs = JSON.parse(String(statementsJson));
+                    if (!Array.isArray(specs)) throw new Error("statements_json must be a JSON array");
+                  } catch (err) {
+                    return JSON.stringify({
+                      ok: false,
+                      results: [],
+                      error: err instanceof Error ? err.message : String(err),
+                    });
+                  }
+                  try {
+                    const stmts = [];
+                    for (const item of specs) {
+                      const sql = String(item?.sql ?? "");
+                      const p = parseD1ParamsJson(item?.params ? JSON.stringify(item.params) : "[]");
+                      if (!p.ok) return JSON.stringify({ ok: false, results: [], error: p.error });
+                      stmts.push(p.params.length ? db.prepare(sql).bind(...p.params) : db.prepare(sql));
+                    }
+                    const batchRes = await db.batch(stmts);
+                    const results = Array.isArray(batchRes)
+                      ? batchRes.map((r) => ({
+                          ok: r?.success !== false,
+                          rows: Array.isArray(r?.results) ? r.results : [],
+                          changes: Number(r?.meta?.changes ?? 0),
+                          last_row_id: Number(r?.meta?.last_row_id ?? 0),
+                        }))
+                      : [];
+                    return JSON.stringify({ ok: true, results, error: "" });
+                  } catch (err) {
+                    return JSON.stringify({
+                      ok: false,
+                      results: [],
+                      error: err instanceof Error ? err.message : String(err),
+                    });
+                  }
+                }, doneRoute);
+              },
+
+              // --- Host clock, CSPRNG, encoding & timing-safe eq ---
+              "runtime:cf_now_ms": () => Date.now(),
+              "runtime:cf_now_s": () => Math.floor(Date.now() / 1000),
+              "runtime:cf_now_iso": () => new Date().toISOString(),
+              "runtime:cf_random_hex": (byteLen) => {
+                const n = Math.max(0, Math.min(1024, Number(byteLen) || 0));
+                const buf = new Uint8Array(n);
+                if (n > 0) crypto.getRandomValues(buf);
+                return bytesToHex(buf);
+              },
+              "runtime:cf_url_encode": (s) => encodeURIComponent(String(s ?? "")),
+              "runtime:cf_url_decode": (s) => {
+                try {
+                  return decodeURIComponent(String(s ?? ""));
+                } catch {
+                  return "";
+                }
+              },
+              "runtime:cf_b64url_encode": (s) => bytesToBase64Url(UTF8_ENCODER.encode(String(s ?? ""))),
+              "runtime:cf_b64url_decode": (s) => {
+                const bytes = base64ToBytes(s);
+                return bytes ? UTF8_DECODER.decode(bytes) : "";
+              },
+              "runtime:cf_timing_safe_eq": (rawArgs) => {
+                const [a = "", b = ""] = unpackArgList(rawArgs);
+                return timingSafeEqualStr(a, b);
+              },
+
+              // --- Web Crypto (`crypto.subtle`) ---
+              "runtime:cf_crypto_sha256": (rawArgs) => {
+                const [data = "", doneRoute = ""] = unpackArgList(rawArgs);
+                runAsyncOp(async () => {
+                  const digest = await crypto.subtle.digest("SHA-256", UTF8_ENCODER.encode(data));
+                  return bytesToHex(new Uint8Array(digest));
+                }, doneRoute);
+              },
+              "runtime:cf_crypto_hmac_hex": (rawArgs) => {
+                const [secret = "", data = "", doneRoute = ""] = unpackArgList(rawArgs);
+                runAsyncOp(async () => {
+                  const key = await crypto.subtle.importKey(
+                    "raw",
+                    UTF8_ENCODER.encode(secret),
+                    { name: "HMAC", hash: "SHA-256" },
+                    false,
+                    ["sign"],
+                  );
+                  const mac = await crypto.subtle.sign("HMAC", key, UTF8_ENCODER.encode(data));
+                  return bytesToHex(new Uint8Array(mac));
+                }, doneRoute);
+              },
+              "runtime:cf_crypto_hmac_b64url": (rawArgs) => {
+                const [secret = "", data = "", doneRoute = ""] = unpackArgList(rawArgs);
+                runAsyncOp(async () => {
+                  const key = await crypto.subtle.importKey(
+                    "raw",
+                    UTF8_ENCODER.encode(secret),
+                    { name: "HMAC", hash: "SHA-256" },
+                    false,
+                    ["sign"],
+                  );
+                  const mac = await crypto.subtle.sign("HMAC", key, UTF8_ENCODER.encode(data));
+                  return bytesToBase64Url(new Uint8Array(mac));
+                }, doneRoute);
+              },
+              "runtime:cf_crypto_hmac_verify_b64url": (rawArgs) => {
+                const [secret = "", data = "", sigB64Url = "", doneRoute = ""] = unpackArgList(rawArgs);
+                runAsyncOp(async () => {
+                  const sigBytes = base64ToBytes(sigB64Url);
+                  if (!sigBytes) return "false";
+                  const key = await crypto.subtle.importKey(
+                    "raw",
+                    UTF8_ENCODER.encode(secret),
+                    { name: "HMAC", hash: "SHA-256" },
+                    false,
+                    ["verify"],
+                  );
+                  const ok = await crypto.subtle.verify("HMAC", key, sigBytes, UTF8_ENCODER.encode(data));
+                  return ok ? "true" : "false";
+                }, doneRoute);
+              },
+              "runtime:cf_crypto_ed25519_verify": (rawArgs) => {
+                const [pem = "", sigB64 = "", msg = "", doneRoute = ""] = unpackArgList(rawArgs);
+                runAsyncOp(async () => {
+                  const der = pemToDerBytes(pem);
+                  const sigBytes = base64ToBytes(sigB64);
+                  if (!der || !sigBytes) return "false";
+                  try {
+                    const key = await crypto.subtle.importKey(
+                      "spki",
+                      der,
+                      { name: "Ed25519" },
+                      false,
+                      ["verify"],
+                    );
+                    const ok = await crypto.subtle.verify("Ed25519", key, sigBytes, UTF8_ENCODER.encode(msg));
+                    return ok ? "true" : "false";
+                  } catch {
+                    return "false";
+                  }
+                }, doneRoute);
+              },
 
               // --- Scratch state & logging ---
               "runtime:cf_state_get": (key) => state.get(String(key ?? "")) ?? "",
@@ -338,6 +677,14 @@ export function createCloudflareWorker(wasmModule, options = {}) {
                 const [jsonStr = "", dotPath = ""] = unpackArgList(rawArgs);
                 const { found, value } = resolveJsonPath(jsonStr, dotPath);
                 return found && value !== null && value !== undefined;
+              },
+              "runtime:cf_json_canonical": (rawArgs) => {
+                const [jsonStr = "", omitKey = ""] = unpackArgList(rawArgs);
+                try {
+                  return canonicalizeValue(JSON.parse(String(jsonStr)), String(omitKey ?? ""));
+                } catch {
+                  return "";
+                }
               },
             }),
           });
