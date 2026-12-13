@@ -1,0 +1,60 @@
++++ toml
+locale = "en"
+
++++ faber
+# Route-backed Cloudflare D1 SQL facade for WebAssembly 1.0 Worker apps paired
+# with `runtime/cloudflare-host.mjs`.
+#
+# All queries use bound parameters (`stmt.bind(...params)`). Results are
+# delivered asynchronously to `@ answer '<done_route>'` as a JSON string:
+#   - `query` / `query_on`: {"ok":true,"rows":[...],"count":N,"error":""}
+#   - `first` / `first_on`: {"ok":true,"found":bool,"row":{...}|null,"error":""}
+#   - `exec`  / `exec_on`:  {"ok":true,"changes":N,"last_row_id":M,"error":""}
+
+@ public
+fn query(string sql, list<string> params, string done_route) → void {
+    query_on("DB", sql, params, done_route)
+}
+
+@ public
+fn query_on(string binding, string sql, list<string> params, string done_route) → void {
+    mut list<string> args ← [binding, sql, done_route]
+
+    for from params let p {
+        args.append(p)
+    }
+
+    return call 'runtime:cf_d1_query' (args) ↦ void
+}
+
+@ public
+fn first(string sql, list<string> params, string done_route) → void {
+    first_on("DB", sql, params, done_route)
+}
+
+@ public
+fn first_on(string binding, string sql, list<string> params, string done_route) → void {
+    mut list<string> args ← [binding, sql, done_route]
+
+    for from params let p {
+        args.append(p)
+    }
+
+    return call 'runtime:cf_d1_first' (args) ↦ void
+}
+
+@ public
+fn exec(string sql, list<string> params, string done_route) → void {
+    exec_on("DB", sql, params, done_route)
+}
+
+@ public
+fn exec_on(string binding, string sql, list<string> params, string done_route) → void {
+    mut list<string> args ← [binding, sql, done_route]
+
+    for from params let p {
+        args.append(p)
+    }
+
+    return call 'runtime:cf_d1_exec' (args) ↦ void
+}

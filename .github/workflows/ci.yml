@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout cloudflare
+        uses: actions/checkout@v4
+        with:
+          path: cloudflare
+
+      - name: Checkout pagina (for reference app)
+        uses: actions/checkout@v4
+        with:
+          repository: faberlang/pagina
+          path: pagina
+
+      - name: Checkout faber-emit (for faber-emit-wasm)
+        uses: actions/checkout@v4
+        with:
+          repository: faberlang/faber-emit
+          path: faber-emit
+
+      - name: Install Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install latest faber-edge
+        run: |
+          set -euo pipefail
+          TAG="$(gh release list --repo faberlang/releases --limit 30 --json tagName --jq '[.[] | .tagName | select(startswith("faber-edge-"))][0]')"
+          ASSET="faber-linux-x86_64.tar.gz"
+          gh release download "$TAG" --repo faberlang/releases --pattern "$ASSET" --dir /tmp
+          mkdir -p "$HOME/.faber/bin" "$HOME/.faber/emitters"
+          tar -xzf "/tmp/$ASSET" -C "$HOME/.faber/bin"
+          echo "$HOME/.faber/bin" >> "$GITHUB_PATH"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Build faber-emit-wasm
+        run: |
+          set -euo pipefail
+          cd faber-emit/wasm
+          faber build --release .
+          cp target/faber/clif/faber-emit-wasm "$HOME/.faber/emitters/faber-emit-wasm"
+          chmod +x "$HOME/.faber/emitters/faber-emit-wasm"
+
+      - name: Run cloudflare checks and tests
+        run: |
+          set -euo pipefail
+          chmod +x cloudflare/scripta/check cloudflare/bin/faber-cloudflare
+          LIBRARY_HOME="$PWD" cloudflare/scripta/check

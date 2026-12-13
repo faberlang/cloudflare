@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+FABER="${FABER:-faber}"
+LIBRARY_HOME="${LIBRARY_HOME:-$(cd "$ROOT/.." && pwd)}"
+
+echo "check: faber check cloudflare:worker and cloudflare:d1"
+"$FABER" check "$ROOT/src/worker.fab"
+"$FABER" check "$ROOT/src/d1.fab"
+
+echo "check: build apps/hello-worker via bin/faber-cloudflare"
+(
+  cd "$ROOT/apps/hello-worker"
+  FABER="$FABER" LIBRARY_HOME="$LIBRARY_HOME" "$ROOT/bin/faber-cloudflare" check
+  FABER="$FABER" LIBRARY_HOME="$LIBRARY_HOME" "$ROOT/bin/faber-cloudflare" build
+)
+
+echo "check: run Node Worker + mock D1 integration suite"
+node "$ROOT/tests/worker-host.test.mjs"
+
+echo "check: green"

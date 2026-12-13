@@ -1,0 +1,6 @@
+dist/
+.wrangler/
+node_modules/
+*.wasm
+!tests/fixtures/*.wasm
+.DS_Store

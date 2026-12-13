@@ -1,0 +1,24 @@
+{
+  "name": "faber-hello-worker",
+  "main": "dist/worker.mjs",
+  "compatibility_date": "2026-04-01",
+  "build": {
+    "command": "../../bin/faber-cloudflare build",
+    "watch_dir": "src"
+  },
+  "vars": {
+    "APP_NAME": "Faber on Cloudflare"
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hello-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

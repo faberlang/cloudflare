@@ -1,0 +1,17 @@
+[package]
+name = "cloudflare"
+version = "0.0.0"
+edition = "balbus"
+
+[library]
+provider = "cloudflare"
+
+[paths]
+source = "src"
+
+[build]
+kind = "lib"
+targets = ["clif"]
+
+[reader]
+locale = "en"

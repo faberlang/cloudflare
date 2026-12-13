@@ -1,0 +1,151 @@
++++ toml
+locale = "en"
+
++++ faber
+# Route-backed Cloudflare Workers facade for WebAssembly 1.0 apps paired with
+# `runtime/cloudflare-host.mjs`.
+#
+# Every function lowers to Faber's native `call 'runtime:cf_*'` protocol with
+# zero TypeScript or `@ external` host bindings. Implement `@ answer 'http:request'`
+# as your Worker request entry point, inspect the request with `req_*`, call
+# async `fetch_*` or `cloudflare:d1` helpers as needed, and finish every request
+# by calling `respond*`, `redirect`, or `pass_to_assets`.
+
+# --- Incoming request inspection --------------------------------------
+
+@ public
+fn req_method() → string {
+    return call 'runtime:cf_req_method' ↦ string
+}
+
+@ public
+fn req_url() → string {
+    return call 'runtime:cf_req_url' ↦ string
+}
+
+@ public
+fn req_path() → string {
+    return call 'runtime:cf_req_path' ↦ string
+}
+
+@ public
+fn req_query() → string {
+    return call 'runtime:cf_req_query' ↦ string
+}
+
+@ public
+fn req_query_param(string name) → string {
+    return call 'runtime:cf_req_query_param' (name) ↦ string
+}
+
+@ public
+fn req_header(string name) → string {
+    return call 'runtime:cf_req_header' (name) ↦ string
+}
+
+@ public
+fn req_body() → string {
+    return call 'runtime:cf_req_body' ↦ string
+}
+
+# --- Environment bindings & secrets -----------------------------------
+
+@ public
+fn env_get(string name) → string {
+    return call 'runtime:cf_env_get' (name) ↦ string
+}
+
+@ public
+fn env_has(string name) → bool {
+    return call 'runtime:cf_env_has' (name) ↦ bool
+}
+
+# --- Response headers & completion ------------------------------------
+
+@ public
+fn res_header(string name, string value) → void {
+    return call 'runtime:cf_res_header' ([name, value]) ↦ void
+}
+
+@ public
+fn respond(int status, string content_type, string body) → void {
+    return call 'runtime:cf_respond' ([«§»(status), content_type, body]) ↦ void
+}
+
+@ public
+fn respond_html(int status, string html) → void {
+    respond(status, "text/html; charset=utf-8", html)
+}
+
+@ public
+fn respond_json(int status, string json_body) → void {
+    respond(status, "application/json; charset=utf-8", json_body)
+}
+
+@ public
+fn respond_text(int status, string text) → void {
+    respond(status, "text/plain; charset=utf-8", text)
+}
+
+@ public
+fn redirect(string location, int status) → void {
+    res_header("location", location)
+    respond(status, "text/plain; charset=utf-8", "")
+}
+
+@ public
+fn pass_to_assets() → void {
+    return call 'runtime:cf_pass_assets' ↦ void
+}
+
+# --- Async outbound fetch ---------------------------------------------
+
+@ public
+fn fetch_get(string url, string done_route) → void {
+    return call 'runtime:cf_fetch' (["GET", url, "", "", done_route]) ↦ void
+}
+
+@ public
+fn fetch_send(string method, string url, string headers_json, string body, string done_route) → void {
+    return call 'runtime:cf_fetch' ([method, url, headers_json, body, done_route]) ↦ void
+}
+
+# --- Per-request scratch state & logging ------------------------------
+
+@ public
+fn state_get(string key) → string {
+    return call 'runtime:cf_state_get' (key) ↦ string
+}
+
+@ public
+fn state_set(string key, string value) → void {
+    return call 'runtime:cf_state_set' ([key, value]) ↦ void
+}
+
+@ public
+fn log(string msg) → void {
+    return call 'runtime:cf_log' (msg) ↦ void
+}
+
+# --- Prototype-safe JSON extraction -----------------------------------
+
+@ public
+fn json_get(string json_str, string dot_path) → string {
+    return call 'runtime:cf_json_get' ([json_str, dot_path]) ↦ string
+}
+
+@ public
+fn json_len(string json_str, string dot_path) → int {
+    return call 'runtime:cf_json_len' ([json_str, dot_path]) ↦ int
+}
+
+@ public
+fn json_has(string json_str, string dot_path) → bool {
+    return call 'runtime:cf_json_has' ([json_str, dot_path]) ↦ bool
+}
+
+@ public
+fn json_quote(string s) → string {
+    let string escaped ← s.replace("\\", "\\\\").replace(«"», «\"»).replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return «"§"»(escaped)
+}

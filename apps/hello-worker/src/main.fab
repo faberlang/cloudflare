@@ -1,0 +1,145 @@
++++ toml
+locale = "en"
+
++++ faber
+# Reference Cloudflare Worker written in 100% Faber (zero JS/TS in app repo).
+# Exercises `cloudflare:worker` + `cloudflare:d1` + `pagina:pagina` + `pagina:route`.
+
+import from "cloudflare:worker" let cf
+
+import from "cloudflare:d1" let d1
+
+import from "pagina:pagina" let pagina
+
+import from "pagina:route" let route
+
+fn render_home(string app_name, string user_name, bool same_origin) → string {
+    let pagina.View body ← pagina.node("main", [pagina.attr("class", "shell")], [
+        pagina.svg_node("svg", [pagina.attr("viewBox", "0 0 24 24"), pagina.attr("width", "24")], [
+            pagina.svg_node("circle", [pagina.attr("cx", "12"), pagina.attr("cy", "12"), pagina.attr("r", "10")], [])
+        ]),
+        pagina.node("h1", [], [pagina.text_view(app_name)]),
+        pagina.node("p", [], [pagina.text_view(«User=@§ · same_origin=§»(user_name, same_origin))])
+    ])
+    let pagina.Document doc ← pagina.document(
+        "en",
+        [pagina.node("title", [], [pagina.text_view(app_name)])],
+        [],
+        [body]
+    )
+    return pagina.html_document(doc) coalesce ""
+}
+
+fn handle_home() → void {
+    let string app_name ← cf.env_get("APP_NAME")
+    let map<string, string> cookies ← route.parse_cookies(cf.req_header("cookie"))
+    let string user_name ← cookies.get("user") coalesce "guest"
+    let bool same_orig ← route.same_origin_check(
+        cf.req_header("origin"),
+        cf.req_header("host"),
+        true
+    )
+    cf.res_header("x-powered-by", "faber-wasm")
+    cf.respond_html(200, render_home(app_name, user_name, same_orig))
+}
+
+fn handle_notes_post() → void {
+    let string body ← cf.req_body()
+    let string title ← cf.json_get(body, "title").trim()
+
+    if title.length() ≡ 0 {
+        cf.respond_json(400, «{"ok":false,"error":"title is required"}»)
+        return
+    }
+
+    d1.exec("INSERT INTO notes (title) VALUES (?)", [title], "notes:created")
+}
+
+fn handle_proxy(string item_id) → void {
+    let string base ← cf.env_get("UPSTREAM_URL")
+    let string target ← when base.length() ≻ 0 then «§/items/§»(base, item_id) else «https://example.invalid/items/§»(item_id)
+    cf.state_set("item_id", item_id)
+    cf.fetch_get(target, "proxy:done")
+}
+
+fn dispatch_get(string path) → void {
+    if path ≡ "/" {
+        handle_home()
+        return
+    }
+
+    if path ≡ "/api/notes" {
+        d1.query("SELECT id, title FROM notes ORDER BY id ASC", [], "notes:listed")
+        return
+    }
+
+    if path ≡ "/hello.txt" {
+        cf.pass_to_assets()
+        return
+    }
+
+    let route.RouteMatch pm ← route.match_path("/api/proxy/:id", path)
+
+    if pm.matched {
+        handle_proxy(pm.params.get("id") coalesce "")
+        return
+    }
+
+    cf.respond_text(404, «Not found: §»(path))
+}
+
+@ answer 'http:request'
+fn on_request(string raw_path) → void {
+    let string path ← when raw_path.length() ≻ 0 then raw_path else cf.req_path()
+    let string method ← cf.req_method()
+
+    if method ≡ "GET" {
+        dispatch_get(path)
+        return
+    }
+
+    if method ≡ "POST" and path ≡ "/api/notes" {
+        handle_notes_post()
+        return
+    }
+
+    cf.respond_text(404, «Not found: §»(path))
+}
+
+@ answer 'notes:created'
+fn on_notes_created(string res_json) → void {
+    let string ok ← cf.json_get(res_json, "ok")
+
+    if ok ≢ "true" {
+        cf.respond_json(500, res_json)
+        return
+    }
+
+    let string row_id ← cf.json_get(res_json, "last_row_id")
+    cf.respond_json(201, «{"ok":true,"id":§}»(row_id))
+}
+
+@ answer 'notes:listed'
+fn on_notes_listed(string res_json) → void {
+    let string ok ← cf.json_get(res_json, "ok")
+    let int status ← when ok ≡ "true" then 200 else 500
+    cf.respond_json(status, res_json)
+}
+
+@ answer 'proxy:done'
+fn on_proxy_done(string res_json) → void {
+    let string item_id ← cf.state_get("item_id")
+    let string upstream_status ← cf.json_get(res_json, "status")
+    let string upstream_body ← cf.json_get(res_json, "body")
+    cf.respond_json(
+        200,
+        «{"id":§,"upstream_status":§,"body":§}»(
+            cf.json_quote(item_id),
+            upstream_status,
+            cf.json_quote(upstream_body)
+        )
+    )
+}
+
+main {
+}
