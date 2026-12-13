@@ -5,20 +5,27 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TRIPLE: x86_64-unknown-linux-gnu
+      FABER_TAG: faber-edge
     steps:
       - name: Checkout cloudflare
         uses: actions/checkout@v4
         with:
-          path: cloudflare
+          path: libs/cloudflare
 
       - name: Checkout pagina (for reference app)
         uses: actions/checkout@v4
         with:
           repository: faberlang/pagina
-          path: pagina
+          path: libs/pagina
 
       - name: Checkout faber-emit (for faber-emit-wasm)
         uses: actions/checkout@v4
@@ -31,17 +38,19 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install latest faber-edge
-        run: |
-          set -euo pipefail
-          TAG="$(gh release list --repo faberlang/releases --limit 30 --json tagName --jq '[.[] | .tagName | select(startswith("faber-edge-"))][0]')"
-          ASSET="faber-linux-x86_64.tar.gz"
-          gh release download "$TAG" --repo faberlang/releases --pattern "$ASSET" --dir /tmp
-          mkdir -p "$HOME/.faber/bin" "$HOME/.faber/emitters"
-          tar -xzf "/tmp/$ASSET" -C "$HOME/.faber/bin"
-          echo "$HOME/.faber/bin" >> "$GITHUB_PATH"
+      - name: Install faber (${{ env.FABER_TAG }})
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/faber"
+          mkdir -p "$d" "$HOME/.faber/emitters"
+          gh release download "$FABER_TAG" --repo faberlang/releases --dir "$d" \
+            --pattern "faber-v*-$TRIPLE.tar.gz" \
+            --pattern "faber-v*-$TRIPLE.tar.gz.sha256"
+          (cd "$d" && sha256sum -c ./*.tar.gz.sha256)
+          tar xzf "$d"/*.tar.gz -C "$d"
+          echo "$d/bin" >> "$GITHUB_PATH"
 
       - name: Build faber-emit-wasm
         run: |
@@ -54,5 +63,5 @@ jobs:
       - name: Run cloudflare checks and tests
         run: |
           set -euo pipefail
-          chmod +x cloudflare/scripta/check cloudflare/bin/faber-cloudflare
-          LIBRARY_HOME="$PWD" cloudflare/scripta/check
+          chmod +x libs/cloudflare/scripta/check libs/cloudflare/bin/faber-cloudflare
+          LIBRARY_HOME="$PWD/libs" libs/cloudflare/scripta/check
