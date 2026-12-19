@@ -1,6 +1,6 @@
 [package]
 name = "cloudflare"
-version = "0.0.0"
+version = "0.2.0"
 edition = "balbus"
 
 [library]
@@ -15,3 +15,9 @@ targets = ["clif"]
 
 [reader]
 locale = "en"
+
+[routes]
+cf = "@faberlang/cloudflare"
+d1 = "@faberlang/cloudflare/d1"
+r2 = "@faberlang/cloudflare/r2"
+durable = "@faberlang/cloudflare/do"

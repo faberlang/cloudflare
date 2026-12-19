@@ -5,9 +5,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FABER="${FABER:-faber}"
 LIBRARY_HOME="${LIBRARY_HOME:-$(cd "$ROOT/.." && pwd)}"
 
-echo "check: faber check cloudflare:worker and cloudflare:d1"
+echo "check: faber check cloudflare:{worker,d1,r2,durable}"
 "$FABER" check "$ROOT/src/worker.fab"
 "$FABER" check "$ROOT/src/d1.fab"
+"$FABER" check "$ROOT/src/r2.fab"
+"$FABER" check "$ROOT/src/durable.fab"
 
 echo "check: build apps/hello-worker via bin/faber-cloudflare"
 (
@@ -16,7 +18,7 @@ echo "check: build apps/hello-worker via bin/faber-cloudflare"
   FABER="$FABER" LIBRARY_HOME="$LIBRARY_HOME" "$ROOT/bin/faber-cloudflare" build
 )
 
-echo "check: run Node Worker + mock D1 integration suite"
+echo "check: run Node Worker + mock D1/R2/DO/AI/Cron integration suite"
 node "$ROOT/tests/worker-host.test.mjs"
 
 echo "check: green"
