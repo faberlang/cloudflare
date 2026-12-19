@@ -1,0 +1,47 @@
++++ toml
+locale = "en"
+
+[routes]
+r2 = "@faberlang/cloudflare/r2"
+
++++ faber
+# Route-backed Cloudflare R2 object storage facade for WebAssembly 1.0 Worker apps
+# paired with `runtime/cloudflare-host.mjs`.
+#
+# Results are delivered asynchronously to `answer '<done_route>'` as JSON:
+#   - `put` / `put_b64`: {"ok":true,"key":"...","size":N,"etag":"...","error":""}
+#   - `get`:             {"ok":true,"found":bool,"body":"...","content_type":"...","size":N,"etag":"...","error":""}
+#   - `get_b64`:         {"ok":true,"found":bool,"body_b64":"...","content_type":"...","size":N,"etag":"...","error":""}
+#   - `delete`:          {"ok":true,"error":""}
+# Passing `done_route = ""` runs the write/delete fire-and-forget under `ctx.waitUntil`.
+
+answer '@faberlang/cloudflare/r2:put' (list<string> args) external → void
+answer '@faberlang/cloudflare/r2:put_b64' (list<string> args) external → void
+answer '@faberlang/cloudflare/r2:get' (list<string> args) external → void
+answer '@faberlang/cloudflare/r2:get_b64' (list<string> args) external → void
+answer '@faberlang/cloudflare/r2:delete' (list<string> args) external → void
+
+@ public
+fn put(string binding, string key, string body, string content_type, string custom_meta_json, string done_route) → void {
+    call '@faberlang/cloudflare/r2:put' ([binding, key, body, content_type, custom_meta_json, done_route]) ↦ void ⊥ pass
+}
+
+@ public
+fn put_b64(string binding, string key, string body_b64, string content_type, string custom_meta_json, string done_route) → void {
+    call '@faberlang/cloudflare/r2:put_b64' ([binding, key, body_b64, content_type, custom_meta_json, done_route]) ↦ void ⊥ pass
+}
+
+@ public
+fn get(string binding, string key, string done_route) → void {
+    call '@faberlang/cloudflare/r2:get' ([binding, key, done_route]) ↦ void ⊥ pass
+}
+
+@ public
+fn get_b64(string binding, string key, string done_route) → void {
+    call '@faberlang/cloudflare/r2:get_b64' ([binding, key, done_route]) ↦ void ⊥ pass
+}
+
+@ public
+fn delete(string binding, string key, string done_route) → void {
+    call '@faberlang/cloudflare/r2:delete' ([binding, key, done_route]) ↦ void ⊥ pass
+}

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // faber-cloudflare — zero-boilerplate Cloudflare Workers build tool for Faber apps.
 //
-// Compiles a Faber Worker entrypoint (`src/main.fab` by default) to WebAssembly 1.0
-// via `faber emit -t wasm`, copies `wasm-core.mjs` + `cloudflare-host.mjs`, and
+// Compiles a Faber Worker package (or entrypoint) to WebAssembly 1.0 via
+// `faber emit -t wasm`, copies `wasm-core.mjs` + `cloudflare-host.mjs`, and
 // auto-emits `worker.mjs` so Worker app repos never write or maintain JS shims.
 
 import { execFileSync } from "node:child_process";
@@ -19,10 +19,10 @@ function usage(exitCode = 0) {
 
 Commands:
   build   Compile Faber Worker to <out>/app.wasm and auto-emit <out>/worker.mjs + runtime
-  check   Type-check the Faber Worker entrypoint (and optional browser client)
+  check   Type-check the Faber Worker package/entrypoint (and optional browser client)
 
 Options:
-  --entry <path>          Worker Faber entrypoint (default: src/main.fab)
+  --entry <path>          Worker Faber package dir or entrypoint (default: "." if faber.toml exists, else src/main.fab)
   --out <dir>             Output directory for Worker bundle (default: dist)
   --library-home <dir>    Library parent dir containing cloudflare/ & pagina/ (default: auto)
   --faber <bin>           Path to faber binary (default: $FABER or "faber")
@@ -45,7 +45,7 @@ function parseArgs(argv) {
   }
   const opts = {
     cmd,
-    entry: "src/main.fab",
+    entry: "",
     out: "dist",
     libraryHome: process.env.LIBRARY_HOME || path.resolve(PKG_ROOT, ".."),
     faber: process.env.FABER || "faber",
@@ -95,13 +95,31 @@ export default createCloudflareWorker(wasmModule);
   fs.writeFileSync(path.join(outDir, "worker.mjs"), entry, "utf8");
 }
 
+function resolveDefaultEntry() {
+  const manifestPath = path.resolve("faber.toml");
+  if (fs.existsSync(manifestPath)) {
+    const manifest = fs.readFileSync(manifestPath, "utf8");
+    // Only use package mode if `faber.toml` has an entry path that resolves cleanly
+    const srcMatch = manifest.match(/^\s*source\s*=\s*"([^"]+)"/m);
+    const entryMatch = manifest.match(/^\s*entry\s*=\s*"([^"]+)"/m);
+    if (entryMatch) {
+      const srcDir = srcMatch ? srcMatch[1] : "src";
+      const resolved = path.resolve(srcDir, entryMatch[1]);
+      if (fs.existsSync(resolved)) {
+        return path.resolve(".");
+      }
+    }
+  }
+  return path.resolve("src/main.fab");
+}
+
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const libHome = path.resolve(opts.libraryHome);
-  const entryPath = path.resolve(opts.entry);
+  const entryPath = opts.entry ? path.resolve(opts.entry) : resolveDefaultEntry();
 
   if (!fs.existsSync(entryPath)) {
-    console.error(`faber-cloudflare: entry file not found: ${entryPath}`);
+    console.error(`faber-cloudflare: entry path not found: ${entryPath}`);
     process.exit(66);
   }
 

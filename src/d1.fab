@@ -1,15 +1,27 @@
 +++ toml
 locale = "en"
 
+[routes]
+d1 = "@faberlang/cloudflare/d1"
+
 +++ faber
 # Route-backed Cloudflare D1 SQL facade for WebAssembly 1.0 Worker apps paired
 # with `runtime/cloudflare-host.mjs`.
 #
 # All queries use bound parameters (`stmt.bind(...params)`). Results are
-# delivered asynchronously to `@ answer '<done_route>'` as a JSON string:
+# delivered asynchronously to `answer '<done_route>'` as a JSON string:
 #   - `query` / `query_on`: {"ok":true,"rows":[...],"count":N,"error":""}
 #   - `first` / `first_on`: {"ok":true,"found":bool,"row":{...}|null,"error":""}
 #   - `exec`  / `exec_on`:  {"ok":true,"changes":N,"last_row_id":M,"error":""}
+# Passing `done_route = ""` runs the statement fire-and-forget under `ctx.waitUntil`.
+
+answer '@faberlang/cloudflare/d1:query' (list<string> args) external → void
+answer '@faberlang/cloudflare/d1:first' (list<string> args) external → void
+answer '@faberlang/cloudflare/d1:exec' (list<string> args) external → void
+answer '@faberlang/cloudflare/d1:query_json' (list<string> args) external → void
+answer '@faberlang/cloudflare/d1:first_json' (list<string> args) external → void
+answer '@faberlang/cloudflare/d1:exec_json' (list<string> args) external → void
+answer '@faberlang/cloudflare/d1:batch_json' (list<string> args) external → void
 
 @ public
 fn query(string sql, list<string> params, string done_route) → void {
@@ -24,7 +36,7 @@ fn query_on(string binding, string sql, list<string> params, string done_route) 
         args.append(p)
     }
 
-    return call 'runtime:cf_d1_query' (args) ↦ void
+    call '@faberlang/cloudflare/d1:query' (args) ↦ void ⊥ pass
 }
 
 @ public
@@ -40,7 +52,7 @@ fn first_on(string binding, string sql, list<string> params, string done_route) 
         args.append(p)
     }
 
-    return call 'runtime:cf_d1_first' (args) ↦ void
+    call '@faberlang/cloudflare/d1:first' (args) ↦ void ⊥ pass
 }
 
 @ public
@@ -56,7 +68,7 @@ fn exec_on(string binding, string sql, list<string> params, string done_route) �
         args.append(p)
     }
 
-    return call 'runtime:cf_d1_exec' (args) ↦ void
+    call '@faberlang/cloudflare/d1:exec' (args) ↦ void ⊥ pass
 }
 
 # --- Typed / nullable JSON-array parameter variants & batch -----------
@@ -71,7 +83,7 @@ fn query_json(string sql, string params_json, string done_route) → void {
 
 @ public
 fn query_json_on(string binding, string sql, string params_json, string done_route) → void {
-    return call 'runtime:cf_d1_query_json' ([binding, sql, params_json, done_route]) ↦ void
+    call '@faberlang/cloudflare/d1:query_json' ([binding, sql, params_json, done_route]) ↦ void ⊥ pass
 }
 
 @ public
@@ -81,7 +93,7 @@ fn first_json(string sql, string params_json, string done_route) → void {
 
 @ public
 fn first_json_on(string binding, string sql, string params_json, string done_route) → void {
-    return call 'runtime:cf_d1_first_json' ([binding, sql, params_json, done_route]) ↦ void
+    call '@faberlang/cloudflare/d1:first_json' ([binding, sql, params_json, done_route]) ↦ void ⊥ pass
 }
 
 @ public
@@ -91,7 +103,7 @@ fn exec_json(string sql, string params_json, string done_route) → void {
 
 @ public
 fn exec_json_on(string binding, string sql, string params_json, string done_route) → void {
-    return call 'runtime:cf_d1_exec_json' ([binding, sql, params_json, done_route]) ↦ void
+    call '@faberlang/cloudflare/d1:exec_json' ([binding, sql, params_json, done_route]) ↦ void ⊥ pass
 }
 
 @ public
@@ -101,5 +113,5 @@ fn batch_json(string statements_json, string done_route) → void {
 
 @ public
 fn batch_json_on(string binding, string statements_json, string done_route) → void {
-    return call 'runtime:cf_d1_batch_json' ([binding, statements_json, done_route]) ↦ void
+    call '@faberlang/cloudflare/d1:batch_json' ([binding, statements_json, done_route]) ↦ void ⊥ pass
 }

@@ -77,7 +77,10 @@ function createHandleTable() {
 }
 
 function formatFloat(v) {
-  if (Number.isFinite(v) && Number.isInteger(v)) return v.toFixed(1);
+  if (Number.isNaN(v)) return "NaN";
+  if (v === Infinity) return "inf";
+  if (v === -Infinity) return "-inf";
+  if (Number.isInteger(v)) return v.toFixed(1);
   return String(v);
 }
 
@@ -184,6 +187,10 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
       case 7:
       case 8:
         return handles.get(Number(bits));
+      case 9: {
+        const arr = handles.get(Number(bits));
+        return arr.items.map((x) => Number(x));
+      }
       default:
         return undefined;
     }
@@ -400,6 +407,18 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
         throw new Error(`invalid integer: ${s}`);
       }
       return BigInt(s);
+    },
+    __faber_rt_v1_text_parse_float(h) {
+      const s = texts.read(h);
+      if (/^[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|inf(?:inity)?|nan)$/i.test(s)) {
+        const lower = s.toLowerCase();
+        if (lower === "inf" || lower === "+inf" || lower === "infinity" || lower === "+infinity") return Infinity;
+        if (lower === "-inf" || lower === "-infinity") return -Infinity;
+        if (lower === "nan" || lower === "+nan" || lower === "-nan") return NaN;
+        return Number(s);
+      }
+      if (raiseHostError(`invalid float: ${s}`)) return 0.0;
+      throw new Error(`invalid float: ${s}`);
     },
 
     // --- Formatting ---
@@ -696,13 +715,54 @@ export function buildFaberHost({ onDiagnostic = () => {}, seams = null, external
     },
     __faber_rt_v1_route_call_list_i64(routeH, openerKind, openerBits) {
       const res = dispatchHostRoute(routeH, openerKind, openerBits);
-      const items = Array.isArray(res) ? res.map((x) => BigInt(Math.trunc(Number(x)))) : [];
+      const items =
+        Array.isArray(res) || ArrayBuffer.isView(res)
+          ? Array.from(res, (x) => BigInt(Math.trunc(Number(x))))
+          : [];
       return handles.alloc({ kind: "array", elemKind: 1, items });
+    },
+    __faber_rt_v1_route_call_list_f64(routeH, openerKind, openerBits) {
+      const res = dispatchHostRoute(routeH, openerKind, openerBits);
+      const items = Array.isArray(res) || ArrayBuffer.isView(res) ? Array.from(res, Number) : [];
+      return handles.alloc({ kind: "array", elemKind: 2, items });
     },
     __faber_rt_v1_route_call_list_text(routeH, openerKind, openerBits) {
       const res = dispatchHostRoute(routeH, openerKind, openerBits);
       const items = Array.isArray(res) ? res.map((x) => BigInt(texts.intern(String(x)))) : [];
       return handles.alloc({ kind: "array", elemKind: 3, items });
+    },
+    __faber_rt_v1_f64_math_u1(x, op) {
+      switch (op) {
+        case 0: return Math.sin(x);
+        case 1: return Math.cos(x);
+        case 2: return Math.tan(x);
+        case 3: return Math.asin(x);
+        case 4: return Math.acos(x);
+        case 5: return Math.atan(x);
+        case 6: return Math.exp(x);
+        case 7: return Math.pow(2, x);
+        case 8: return Math.log(x);
+        case 9: return Math.log2(x);
+        case 10: return Math.log10(x);
+        case 11: return Math.cbrt(x);
+        case 12: return Math.sinh(x);
+        case 13: return Math.cosh(x);
+        case 14: return Math.tanh(x);
+        case 15: return Math.asinh(x);
+        case 16: return Math.acosh(x);
+        case 17: return Math.atanh(x);
+        case 18: return Math.expm1(x);
+        case 19: return Math.log1p(x);
+        default: throw new Error(`unknown f64 unary math op: ${op}`);
+      }
+    },
+    __faber_rt_v1_f64_math_b2(a, b, op) {
+      switch (op) {
+        case 0: return Math.atan2(a, b);
+        case 1: return Math.pow(a, b);
+        case 2: return Math.hypot(a, b);
+        default: throw new Error(`unknown f64 binary math op: ${op}`);
+      }
     },
   };
 

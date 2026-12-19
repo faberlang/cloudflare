@@ -1,80 +1,163 @@
 +++ toml
 locale = "en"
 
+[routes]
+cf = "@faberlang/cloudflare"
+
 +++ faber
 # Route-backed Cloudflare Workers facade for WebAssembly 1.0 apps paired with
 # `runtime/cloudflare-host.mjs`.
 #
-# Every function lowers to Faber's native `call 'runtime:cf_*'` protocol with
-# zero TypeScript or `@ external` host bindings. Implement `@ answer 'http:request'`
-# as your Worker request entry point, inspect the request with `req_*`, call
-# async `fetch_*` or `cloudflare:d1` helpers as needed, and finish every request
-# by calling `respond*`, `redirect`, or `pass_to_assets`.
+# Every host call uses a typed, scoped external route contract under
+# `@faberlang/cloudflare` (`answer '@faberlang/cloudflare:*' (...) external → ...`). Implement
+# `answer 'http:request' (string path) → void { … }` as your Worker request
+# entry point (and optionally `answer 'cf:scheduled' (string meta) → void`),
+# inspect the request with `req_*`, call async `fetch_*`, `cloudflare:d1`,
+# `cloudflare:r2`, or `cloudflare:durable` helpers as needed, and finish every HTTP
+# request by calling `respond*`, `redirect`, `pass_to_assets`, or `durable.fetch`.
+
+# --- External host route contracts (`@faberlang/cloudflare:*`) --------
+
+answer '@faberlang/cloudflare:req_method' () external → string
+answer '@faberlang/cloudflare:req_url' () external → string
+answer '@faberlang/cloudflare:req_origin' () external → string
+answer '@faberlang/cloudflare:req_path' () external → string
+answer '@faberlang/cloudflare:req_query' () external → string
+answer '@faberlang/cloudflare:req_query_param' (string name) external → string
+answer '@faberlang/cloudflare:req_header' (string name) external → string
+answer '@faberlang/cloudflare:req_body' () external → string
+answer '@faberlang/cloudflare:req_body_b64' () external → string
+answer '@faberlang/cloudflare:req_body_bytes_len' () external → int
+
+answer '@faberlang/cloudflare:env_get' (string name) external → string
+answer '@faberlang/cloudflare:env_has' (string name) external → bool
+
+answer '@faberlang/cloudflare:res_header' (list<string> args) external → void
+answer '@faberlang/cloudflare:respond' (list<string> args) external → void
+answer '@faberlang/cloudflare:respond_b64' (list<string> args) external → void
+answer '@faberlang/cloudflare:pass_assets' () external → void
+
+answer '@faberlang/cloudflare:fetch' (list<string> args) external → void
+answer '@faberlang/cloudflare:fetch_opts' (list<string> args) external → void
+answer '@faberlang/cloudflare:fetch_cached' (list<string> args) external → void
+answer '@faberlang/cloudflare:ai_gateway_run' (list<string> args) external → void
+
+answer '@faberlang/cloudflare:state_get' (string key) external → string
+answer '@faberlang/cloudflare:state_set' (list<string> args) external → void
+answer '@faberlang/cloudflare:log' (string msg) external → void
+
+answer '@faberlang/cloudflare:json_get' (list<string> args) external → string
+answer '@faberlang/cloudflare:json_len' (list<string> args) external → int
+answer '@faberlang/cloudflare:json_has' (list<string> args) external → bool
+answer '@faberlang/cloudflare:json_keys' (list<string> args) external → string
+answer '@faberlang/cloudflare:json_type' (list<string> args) external → string
+answer '@faberlang/cloudflare:json_canonical' (list<string> args) external → string
+
+answer '@faberlang/cloudflare:now_ms' () external → int
+answer '@faberlang/cloudflare:now_s' () external → int
+answer '@faberlang/cloudflare:now_iso' () external → string
+answer '@faberlang/cloudflare:random_hex' (int byte_len) external → string
+answer '@faberlang/cloudflare:url_encode' (string s) external → string
+answer '@faberlang/cloudflare:url_decode' (string s) external → string
+answer '@faberlang/cloudflare:base64_encode' (string s) external → string
+answer '@faberlang/cloudflare:base64_decode' (string s) external → string
+answer '@faberlang/cloudflare:b64url_encode' (string s) external → string
+answer '@faberlang/cloudflare:b64url_decode' (string s) external → string
+answer '@faberlang/cloudflare:timing_safe_eq' (list<string> args) external → bool
+answer '@faberlang/cloudflare:sleep_ms' (list<string> args) external → void
+
+answer '@faberlang/cloudflare:crypto_sha256' (list<string> args) external → void
+answer '@faberlang/cloudflare:crypto_sha256_b64' (list<string> args) external → void
+answer '@faberlang/cloudflare:crypto_sha256_b64url' (list<string> args) external → void
+answer '@faberlang/cloudflare:crypto_hmac_hex' (list<string> args) external → void
+answer '@faberlang/cloudflare:crypto_hmac_b64url' (list<string> args) external → void
+answer '@faberlang/cloudflare:crypto_hmac_verify_b64url' (list<string> args) external → void
+answer '@faberlang/cloudflare:crypto_ed25519_verify' (list<string> args) external → void
+answer '@faberlang/cloudflare:crypto_aes_gcm_encrypt' (list<string> args) external → void
+answer '@faberlang/cloudflare:crypto_aes_gcm_decrypt' (list<string> args) external → void
+answer '@faberlang/cloudflare:crypto_rs256_sign_pem' (list<string> args) external → void
+answer '@faberlang/cloudflare:gzip_b64' (list<string> args) external → void
+answer '@faberlang/cloudflare:gunzip_b64' (list<string> args) external → void
 
 # --- Incoming request inspection --------------------------------------
 
 @ public
 fn req_method() → string {
-    return call 'runtime:cf_req_method' ↦ string
+    return call '@faberlang/cloudflare:req_method' ↦ string ⊥ ""
 }
 
 @ public
 fn req_url() → string {
-    return call 'runtime:cf_req_url' ↦ string
+    return call '@faberlang/cloudflare:req_url' ↦ string ⊥ ""
 }
 
 @ public
 fn req_origin() → string {
-    return call 'runtime:cf_req_origin' ↦ string
+    return call '@faberlang/cloudflare:req_origin' ↦ string ⊥ ""
 }
 
 @ public
 fn req_path() → string {
-    return call 'runtime:cf_req_path' ↦ string
+    return call '@faberlang/cloudflare:req_path' ↦ string ⊥ ""
 }
 
 @ public
 fn req_query() → string {
-    return call 'runtime:cf_req_query' ↦ string
+    return call '@faberlang/cloudflare:req_query' ↦ string ⊥ ""
 }
 
 @ public
 fn req_query_param(string name) → string {
-    return call 'runtime:cf_req_query_param' (name) ↦ string
+    return call '@faberlang/cloudflare:req_query_param' (name) ↦ string ⊥ ""
 }
 
 @ public
 fn req_header(string name) → string {
-    return call 'runtime:cf_req_header' (name) ↦ string
+    return call '@faberlang/cloudflare:req_header' (name) ↦ string ⊥ ""
 }
 
 @ public
 fn req_body() → string {
-    return call 'runtime:cf_req_body' ↦ string
+    return call '@faberlang/cloudflare:req_body' ↦ string ⊥ ""
+}
+
+@ public
+fn req_body_b64() → string {
+    return call '@faberlang/cloudflare:req_body_b64' ↦ string ⊥ ""
+}
+
+@ public
+fn req_body_bytes_len() → int {
+    return call '@faberlang/cloudflare:req_body_bytes_len' ↦ int ⊥ 0
 }
 
 # --- Environment bindings & secrets -----------------------------------
 
 @ public
 fn env_get(string name) → string {
-    return call 'runtime:cf_env_get' (name) ↦ string
+    return call '@faberlang/cloudflare:env_get' (name) ↦ string ⊥ ""
 }
 
 @ public
 fn env_has(string name) → bool {
-    return call 'runtime:cf_env_has' (name) ↦ bool
+    return call '@faberlang/cloudflare:env_has' (name) ↦ bool ⊥ false
 }
 
 # --- Response headers & completion ------------------------------------
 
 @ public
 fn res_header(string name, string value) → void {
-    return call 'runtime:cf_res_header' ([name, value]) ↦ void
+    call '@faberlang/cloudflare:res_header' ([name, value]) ↦ void ⊥ pass
 }
 
 @ public
 fn respond(int status, string content_type, string body) → void {
-    return call 'runtime:cf_respond' ([«§»(status), content_type, body]) ↦ void
+    call '@faberlang/cloudflare:respond' ([«§»(status), content_type, body]) ↦ void ⊥ pass
+}
+
+@ public
+fn respond_b64(int status, string content_type, string body_b64) → void {
+    call '@faberlang/cloudflare:respond_b64' ([«§»(status), content_type, body_b64]) ↦ void ⊥ pass
 }
 
 @ public
@@ -100,58 +183,78 @@ fn redirect(string location, int status) → void {
 
 @ public
 fn pass_to_assets() → void {
-    return call 'runtime:cf_pass_assets' ↦ void
+    call '@faberlang/cloudflare:pass_assets' ↦ void ⊥ pass
 }
 
-# --- Async outbound fetch ---------------------------------------------
+# --- Async outbound fetch & AI Gateway --------------------------------
 
 @ public
 fn fetch_get(string url, string done_route) → void {
-    return call 'runtime:cf_fetch' (["GET", url, "", "", done_route]) ↦ void
+    call '@faberlang/cloudflare:fetch' (["GET", url, "", "", done_route]) ↦ void ⊥ pass
 }
 
 @ public
 fn fetch_send(string method, string url, string headers_json, string body, string done_route) → void {
-    return call 'runtime:cf_fetch' ([method, url, headers_json, body, done_route]) ↦ void
+    call '@faberlang/cloudflare:fetch' ([method, url, headers_json, body, done_route]) ↦ void ⊥ pass
+}
+
+@ public
+fn fetch_opts(string method, string url, string headers_json, string body, string opts_json, string done_route) → void {
+    call '@faberlang/cloudflare:fetch_opts' ([method, url, headers_json, body, opts_json, done_route]) ↦ void ⊥ pass
 }
 
 @ public
 fn fetch_get_cached(string url, string headers_json, int ttl_seconds, string done_route) → void {
-    return call 'runtime:cf_fetch_cached' ([url, headers_json, «§»(ttl_seconds), done_route]) ↦ void
+    call '@faberlang/cloudflare:fetch_cached' ([url, headers_json, «§»(ttl_seconds), done_route]) ↦ void ⊥ pass
+}
+
+@ public
+fn ai_gateway_run(string binding, string gateway_id, string payload_json, string done_route) → void {
+    call '@faberlang/cloudflare:ai_gateway_run' ([binding, gateway_id, payload_json, done_route]) ↦ void ⊥ pass
 }
 
 # --- Per-request scratch state & logging ------------------------------
 
 @ public
 fn state_get(string key) → string {
-    return call 'runtime:cf_state_get' (key) ↦ string
+    return call '@faberlang/cloudflare:state_get' (key) ↦ string ⊥ ""
 }
 
 @ public
 fn state_set(string key, string value) → void {
-    return call 'runtime:cf_state_set' ([key, value]) ↦ void
+    call '@faberlang/cloudflare:state_set' ([key, value]) ↦ void ⊥ pass
 }
 
 @ public
 fn log(string msg) → void {
-    return call 'runtime:cf_log' (msg) ↦ void
+    call '@faberlang/cloudflare:log' (msg) ↦ void ⊥ pass
 }
 
 # --- Prototype-safe JSON extraction -----------------------------------
 
 @ public
 fn json_get(string json_str, string dot_path) → string {
-    return call 'runtime:cf_json_get' ([json_str, dot_path]) ↦ string
+    return call '@faberlang/cloudflare:json_get' ([json_str, dot_path]) ↦ string ⊥ ""
 }
 
 @ public
 fn json_len(string json_str, string dot_path) → int {
-    return call 'runtime:cf_json_len' ([json_str, dot_path]) ↦ int
+    return call '@faberlang/cloudflare:json_len' ([json_str, dot_path]) ↦ int ⊥ 0
 }
 
 @ public
 fn json_has(string json_str, string dot_path) → bool {
-    return call 'runtime:cf_json_has' ([json_str, dot_path]) ↦ bool
+    return call '@faberlang/cloudflare:json_has' ([json_str, dot_path]) ↦ bool ⊥ false
+}
+
+@ public
+fn json_keys(string json_str, string dot_path) → string {
+    return call '@faberlang/cloudflare:json_keys' ([json_str, dot_path]) ↦ string ⊥ "[]"
+}
+
+@ public
+fn json_type(string json_str, string dot_path) → string {
+    return call '@faberlang/cloudflare:json_type' ([json_str, dot_path]) ↦ string ⊥ "missing"
 }
 
 @ public
@@ -162,86 +265,137 @@ fn json_quote(string s) → string {
 
 @ public
 fn json_canonical(string json_str) → string {
-    return call 'runtime:cf_json_canonical' ([json_str, ""]) ↦ string
+    return call '@faberlang/cloudflare:json_canonical' ([json_str, ""]) ↦ string ⊥ ""
 }
 
 @ public
 fn json_canonical_without(string json_str, string omit_key) → string {
-    return call 'runtime:cf_json_canonical' ([json_str, omit_key]) ↦ string
+    return call '@faberlang/cloudflare:json_canonical' ([json_str, omit_key]) ↦ string ⊥ ""
 }
 
-# --- Host clock, CSPRNG, URL & Base64URL encoding ---------------------
+# --- Host clock, CSPRNG, URL, Base64/Base64URL, timing, & sleep -------
 
 @ public
 fn now_ms() → int {
-    return call 'runtime:cf_now_ms' ↦ int
+    return call '@faberlang/cloudflare:now_ms' ↦ int ⊥ 0
 }
 
 @ public
 fn now_s() → int {
-    return call 'runtime:cf_now_s' ↦ int
+    return call '@faberlang/cloudflare:now_s' ↦ int ⊥ 0
 }
 
 @ public
 fn now_iso() → string {
-    return call 'runtime:cf_now_iso' ↦ string
+    return call '@faberlang/cloudflare:now_iso' ↦ string ⊥ ""
 }
 
 @ public
 fn random_hex(int byte_len) → string {
-    return call 'runtime:cf_random_hex' (byte_len) ↦ string
+    return call '@faberlang/cloudflare:random_hex' (byte_len) ↦ string ⊥ ""
 }
 
 @ public
 fn url_encode(string s) → string {
-    return call 'runtime:cf_url_encode' (s) ↦ string
+    return call '@faberlang/cloudflare:url_encode' (s) ↦ string ⊥ ""
 }
 
 @ public
 fn url_decode(string s) → string {
-    return call 'runtime:cf_url_decode' (s) ↦ string
+    return call '@faberlang/cloudflare:url_decode' (s) ↦ string ⊥ ""
+}
+
+@ public
+fn base64_encode(string s) → string {
+    return call '@faberlang/cloudflare:base64_encode' (s) ↦ string ⊥ ""
+}
+
+@ public
+fn base64_decode(string s) → string {
+    return call '@faberlang/cloudflare:base64_decode' (s) ↦ string ⊥ ""
 }
 
 @ public
 fn base64url_encode(string s) → string {
-    return call 'runtime:cf_b64url_encode' (s) ↦ string
+    return call '@faberlang/cloudflare:b64url_encode' (s) ↦ string ⊥ ""
 }
 
 @ public
 fn base64url_decode(string s) → string {
-    return call 'runtime:cf_b64url_decode' (s) ↦ string
+    return call '@faberlang/cloudflare:b64url_decode' (s) ↦ string ⊥ ""
 }
 
 @ public
 fn timing_safe_eq(string a, string b) → bool {
-    return call 'runtime:cf_timing_safe_eq' ([a, b]) ↦ bool
+    return call '@faberlang/cloudflare:timing_safe_eq' ([a, b]) ↦ bool ⊥ false
+}
+
+@ public
+fn sleep_ms(int ms, string done_route) → void {
+    call '@faberlang/cloudflare:sleep_ms' ([«§»(ms), done_route]) ↦ void ⊥ pass
 }
 
 # --- Web Crypto bridge (`crypto.subtle`) ------------------------------
-# Async Workers Web Crypto bridge for SHA-256, HMAC-SHA256, and Ed25519
-# (SPKI PEM). Results are delivered to `@ answer '<done_route>'`.
+# Async Workers Web Crypto bridge for SHA-256, HMAC-SHA256, Ed25519 (SPKI PEM),
+# AES-256-GCM (with AAD), and RSASSA-PKCS1-v1_5 SHA-256 (PKCS#1/PKCS#8 PEM).
+# Results are delivered to `answer '<done_route>'`.
 
 @ public
 fn sha256_hex(string data, string done_route) → void {
-    return call 'runtime:cf_crypto_sha256' ([data, done_route]) ↦ void
+    call '@faberlang/cloudflare:crypto_sha256' ([data, done_route]) ↦ void ⊥ pass
+}
+
+@ public
+fn sha256_b64_hex(string data_b64, string done_route) → void {
+    call '@faberlang/cloudflare:crypto_sha256_b64' ([data_b64, done_route]) ↦ void ⊥ pass
+}
+
+@ public
+fn sha256_b64url(string data, string done_route) → void {
+    call '@faberlang/cloudflare:crypto_sha256_b64url' ([data, done_route]) ↦ void ⊥ pass
 }
 
 @ public
 fn hmac_sha256_hex(string secret, string data, string done_route) → void {
-    return call 'runtime:cf_crypto_hmac_hex' ([secret, data, done_route]) ↦ void
+    call '@faberlang/cloudflare:crypto_hmac_hex' ([secret, data, done_route]) ↦ void ⊥ pass
 }
 
 @ public
 fn hmac_sha256_b64url(string secret, string data, string done_route) → void {
-    return call 'runtime:cf_crypto_hmac_b64url' ([secret, data, done_route]) ↦ void
+    call '@faberlang/cloudflare:crypto_hmac_b64url' ([secret, data, done_route]) ↦ void ⊥ pass
 }
 
 @ public
 fn hmac_sha256_verify_b64url(string secret, string data, string sig_b64url, string done_route) → void {
-    return call 'runtime:cf_crypto_hmac_verify_b64url' ([secret, data, sig_b64url, done_route]) ↦ void
+    call '@faberlang/cloudflare:crypto_hmac_verify_b64url' ([secret, data, sig_b64url, done_route]) ↦ void ⊥ pass
 }
 
 @ public
 fn ed25519_verify_pem(string public_key_pem, string sig_b64, string message, string done_route) → void {
-    return call 'runtime:cf_crypto_ed25519_verify' ([public_key_pem, sig_b64, message, done_route]) ↦ void
+    call '@faberlang/cloudflare:crypto_ed25519_verify' ([public_key_pem, sig_b64, message, done_route]) ↦ void ⊥ pass
+}
+
+@ public
+fn aes_gcm_encrypt(string key_material, string plaintext, string aad, string done_route) → void {
+    call '@faberlang/cloudflare:crypto_aes_gcm_encrypt' ([key_material, plaintext, aad, done_route]) ↦ void ⊥ pass
+}
+
+@ public
+fn aes_gcm_decrypt(string key_material, string iv_b64, string ciphertext_b64, string aad, string done_route) → void {
+    call '@faberlang/cloudflare:crypto_aes_gcm_decrypt' ([key_material, iv_b64, ciphertext_b64, aad, done_route]) ↦ void ⊥ pass
+}
+
+@ public
+fn rs256_sign_pem(string private_pem, string message, string done_route) → void {
+    call '@faberlang/cloudflare:crypto_rs256_sign_pem' ([private_pem, message, done_route]) ↦ void ⊥ pass
+}
+
+@ public
+fn gzip_b64(string text, string done_route) → void {
+    call '@faberlang/cloudflare:gzip_b64' ([text, done_route]) ↦ void ⊥ pass
+}
+
+@ public
+fn gunzip_b64(string data_b64, string encoding, string done_route) → void {
+    call '@faberlang/cloudflare:gunzip_b64' ([data_b64, encoding, done_route]) ↦ void ⊥ pass
 }

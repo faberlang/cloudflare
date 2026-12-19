@@ -6,16 +6,21 @@ Every Worker app writes **only `.fab` source + `wrangler.jsonc`** — `faber-clo
 
 ## Modules
 
-- **`cloudflare:worker`** (`src/worker.fab`)
-  - Request inspection: `req_method`, `req_url`, `req_origin`, `req_path`, `req_query`, `req_query_param`, `req_header`, `req_body`
+- **`cloudflare:worker`** (`src/worker.fab`, scoped `@faberlang/cloudflare:*` external route contracts)
+  - Request inspection: `req_method`, `req_url`, `req_origin`, `req_path`, `req_query`, `req_query_param`, `req_header`, `req_body`, `req_body_b64`, `req_body_bytes_len`
   - Environment & secrets: `env_get`, `env_has`
-  - Responses & assets: `res_header`, `respond`, `respond_html`, `respond_json`, `respond_text`, `redirect`, `pass_to_assets`
-  - Async outbound `fetch`: `fetch_get`, `fetch_send` (results delivered to `@ answer '<done_route>'`)
-  - Host clock, CSPRNG, & encoding: `now_ms`, `now_s`, `now_iso`, `random_hex`, `url_encode`, `url_decode`, `base64url_encode`, `base64url_decode`, `timing_safe_eq`
-  - Web Crypto bridge (`crypto.subtle`): `sha256_hex`, `hmac_sha256_hex`, `hmac_sha256_b64url`, `hmac_sha256_verify_b64url`, `ed25519_verify_pem` (bridge while native `norma:crypto` Wasm lowering is built in `faber-emit-wasm`)
-  - Per-request scratch state, logging, & prototype-safe JSON: `state_get`, `state_set`, `log`, `json_get`, `json_len`, `json_has`, `json_quote`, `json_canonical`, `json_canonical_without`
-- **`cloudflare:d1`** (`src/d1.fab`)
+  - Responses & assets: `res_header`, `respond`, `respond_b64`, `respond_html`, `respond_json`, `respond_text`, `redirect`, `pass_to_assets`
+  - Async outbound `fetch` & AI Gateway: `fetch_get`, `fetch_send`, `fetch_opts` (headers, `redirect: "manual"`, Service Bindings, edge cache TTL), `fetch_get_cached`, `ai_gateway_run`
+  - Host clock, CSPRNG, encoding, compression & timers: `now_ms`, `now_s`, `now_iso`, `random_hex`, `url_encode`, `url_decode`, `base64_encode`, `base64_decode`, `base64url_encode`, `base64url_decode`, `timing_safe_eq`, `gzip_b64`, `gunzip_b64`, `sleep_ms`
+  - Web Crypto bridge (`crypto.subtle`): `sha256_hex`, `sha256_b64_hex`, `sha256_b64url`, `hmac_sha256_hex`, `hmac_sha256_b64url`, `hmac_sha256_verify_b64url`, `ed25519_verify_pem`, `aes_gcm_encrypt`, `aes_gcm_decrypt`, `rs256_sign_pem` (PKCS#1 + PKCS#8)
+  - Per-request scratch state, logging, & prototype-safe JSON: `state_get`, `state_set`, `log`, `json_get`, `json_len`, `json_has`, `json_keys`, `json_type`, `json_quote`, `json_canonical`, `json_canonical_without`
+  - Cron triggers: export `answer 'cf:scheduled' (string meta) → void` handled by `scheduled(controller, env, ctx)`
+- **`cloudflare:d1`** (`src/d1.fab`, `@faberlang/cloudflare/d1:*`)
   - Parameterised Cloudflare D1 SQL over `env.DB` (or named bindings via `*_on`): `query`, `first`, `exec` (string params) and `query_json`, `first_json`, `exec_json`, `batch_json` (typed/nullable JSON-array params + `db.batch`)
+- **`cloudflare:r2`** (`src/r2.fab`, `@faberlang/cloudflare/r2:*`)
+  - Cloudflare R2 object storage: `put`, `put_b64`, `get`, `get_b64`, `delete`
+- **`cloudflare:durable`** (`src/durable.fab`, `@faberlang/cloudflare/do:*`)
+  - Cloudflare Durable Objects: `fetch` (HTTP/WebSocket handoff) and `call_rpc` (RPC method invocation, fire-and-forget via `ctx.waitUntil` when `done_route = ""`)
 
 ## Quick Start
 

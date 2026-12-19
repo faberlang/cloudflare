@@ -1,0 +1,29 @@
++++ toml
+locale = "en"
+
+[routes]
+durable = "@faberlang/cloudflare/do"
+
++++ faber
+# Route-backed Cloudflare Durable Object facade for WebAssembly 1.0 Worker apps
+# paired with `runtime/cloudflare-host.mjs`.
+#
+# - `fetch(binding, name)`: forwards the current incoming HTTP/WebSocket request
+#   directly to `env[binding].getByName(name).fetch(request)` and settles the
+#   Worker response (including WebSocket 101 upgrades).
+# - `call_rpc(binding, name, method, payload_json, done_route)`: invokes an RPC
+#   method on the named Durable Object stub (`stub[method](JSON.parse(payload_json))`).
+#   Passing `done_route = ""` runs fire-and-forget under `ctx.waitUntil`.
+
+answer '@faberlang/cloudflare/do:fetch' (list<string> args) external → void
+answer '@faberlang/cloudflare/do:call' (list<string> args) external → void
+
+@ public
+fn fetch(string binding, string name) → void {
+    call '@faberlang/cloudflare/do:fetch' ([binding, name]) ↦ void ⊥ pass
+}
+
+@ public
+fn call_rpc(string binding, string name, string method, string payload_json, string done_route) → void {
+    call '@faberlang/cloudflare/do:call' ([binding, name, method, payload_json, done_route]) ↦ void ⊥ pass
+}

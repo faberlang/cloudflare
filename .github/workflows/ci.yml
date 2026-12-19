@@ -14,7 +14,8 @@ jobs:
     timeout-minutes: 10
     env:
       TRIPLE: x86_64-unknown-linux-gnu
-      FABER_TAG: faber-edge
+      FABER_TAG: faber-v1.39.0
+      WASM_EMITTER_TAG: faber-emit-wasm-v1.39.0
     steps:
       - name: Checkout cloudflare
         uses: actions/checkout@v4
@@ -27,24 +28,19 @@ jobs:
           repository: faberlang/pagina
           path: libs/pagina
 
-      - name: Checkout faber-emit (for faber-emit-wasm)
-        uses: actions/checkout@v4
-        with:
-          repository: faberlang/faber-emit
-          path: faber-emit
-
       - name: Install Node 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Install faber (${{ env.FABER_TAG }})
+      - name: Install faber (${{ env.FABER_TAG }}) and faber-emit-wasm (${{ env.WASM_EMITTER_TAG }})
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/faber"
-          mkdir -p "$d" "$HOME/.faber/emitters"
+          w="$RUNNER_TEMP/faber-emit-wasm"
+          mkdir -p "$d" "$w" "$HOME/.faber/emitters"
           gh release download "$FABER_TAG" --repo faberlang/releases --dir "$d" \
             --pattern "faber-v*-$TRIPLE.tar.gz" \
             --pattern "faber-v*-$TRIPLE.tar.gz.sha256"
@@ -52,12 +48,12 @@ jobs:
           tar xzf "$d"/*.tar.gz -C "$d"
           echo "$d/bin" >> "$GITHUB_PATH"
 
-      - name: Build faber-emit-wasm
-        run: |
-          set -euo pipefail
-          cd faber-emit/wasm
-          faber build --release .
-          cp target/faber/clif/faber-emit-wasm "$HOME/.faber/emitters/faber-emit-wasm"
+          gh release download "$WASM_EMITTER_TAG" --repo faberlang/releases --dir "$w" \
+            --pattern "faber-emit-wasm-v*-$TRIPLE.tar.gz" \
+            --pattern "faber-emit-wasm-v*-$TRIPLE.tar.gz.sha256"
+          (cd "$w" && sha256sum -c ./*.tar.gz.sha256)
+          tar xzf "$w"/*.tar.gz -C "$w"
+          cp "$w/bin/faber-emit-wasm" "$HOME/.faber/emitters/faber-emit-wasm"
           chmod +x "$HOME/.faber/emitters/faber-emit-wasm"
 
       - name: Run cloudflare checks and tests

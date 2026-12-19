@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +16,7 @@ function createMockD1() {
   const rows = [];
   let nextId = 1;
   return {
+    rows,
     prepare(sql) {
       let bound = [];
       return {
@@ -45,19 +47,88 @@ function createMockD1() {
   };
 }
 
+function createMockR2() {
+  const store = new Map();
+  return {
+    async put(key, value, opts = {}) {
+      const bytes = value instanceof Uint8Array ? value : new TextEncoder().encode(String(value));
+      const rec = {
+        bytes,
+        size: bytes.byteLength,
+        etag: `"etag-${bytes.byteLength}"`,
+        httpMetadata: opts.httpMetadata ?? {},
+        customMetadata: opts.customMetadata ?? {},
+        async arrayBuffer() { return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength); },
+        async text() { return new TextDecoder().decode(bytes); },
+      };
+      store.set(key, rec);
+      return rec;
+    },
+    async get(key) {
+      return store.get(key) ?? null;
+    },
+    async delete(key) {
+      store.delete(key);
+    },
+  };
+}
+
 const fetchedUrls = [];
+const doBroadcasts = [];
 const worker = createCloudflareWorker(wasmModule, {
   fetchImpl: async (url) => {
     fetchedUrls.push(String(url));
-    return new Response(`upstream-ok:${url}`, { status: 200 });
+    return new Response(`upstream-ok:${url}`, {
+      status: 200,
+      headers: { etag: 'W/"abc123"' },
+    });
   },
 });
 
 const mockDb = createMockD1();
+const mockBucket = createMockR2();
 const env = {
   APP_NAME: "Faber on Cloudflare",
   UPSTREAM_URL: "https://upstream.test",
   DB: mockDb,
+  BUCKET: mockBucket,
+  HUB: {
+    getByName(name) {
+      return {
+        async fetch(req) {
+          return new Response(JSON.stringify({ do_room: name, path: new URL(req.url).pathname }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        },
+        async broadcast(ev) {
+          doBroadcasts.push({ room: name, ev });
+          return { delivered: 1 };
+        },
+      };
+    },
+  },
+  SVC: {
+    async fetch(req) {
+      assert.ok(req instanceof Request, "service binding fetch receives a Request");
+      return new Response(JSON.stringify({ svc: true, url: req.url, redirect: req.redirect }), {
+        status: 302,
+        headers: { location: "https://evil.invalid" },
+      });
+    },
+  },
+  AI: {
+    gateway(id) {
+      return {
+        async run(payload) {
+          return new Response(JSON.stringify({ gateway: id, provider: payload.provider }), {
+            status: 200,
+            headers: { "content-type": "application/json", "x-aig": "ok" },
+          });
+        },
+      };
+    },
+  },
   ASSETS: {
     fetch: async (req) => new Response(`asset:${new URL(req.url).pathname}`, { status: 200 }),
   },
@@ -134,13 +205,14 @@ const noDbJson = await rNoDb.json();
 assert.equal(noDbJson.ok, false);
 assert.match(noDbJson.error, /not configured/);
 
-// 5. Async outbound fetch + per-request scratch state
+// 5. Async outbound fetch + response headers + per-request scratch state
 const rProxy = await worker.fetch(new Request("https://demo.workers.dev/api/proxy/item-42"), env);
 assert.equal(rProxy.status, 200);
 assert.deepEqual(await rProxy.json(), {
   id: "item-42",
   upstream_status: 200,
   body: "upstream-ok:https://upstream.test/items/item-42",
+  etag: 'W/"abc123"',
 });
 assert.deepEqual(fetchedUrls, ["https://upstream.test/items/item-42"]);
 
@@ -227,4 +299,99 @@ assert.equal((await rConcA.json()).id, "item-alpha");
 assert.equal((await rConcB.json()).id, "item-beta");
 assert.ok((rConcB.headers.get("server-timing") ?? "").includes("wasm_init;dur=0.0"), "warm reuse skips Wasm instantiation");
 
-console.log(`[PASS] cloudflare-host.mjs + hello-worker (${wasmBytes.length}B app.wasm): 11/11 suites verified`);
+// 12. AES-256-GCM encrypt/decrypt with AAD + tamper rejection
+const aesKeyB64 = crypto.randomBytes(32).toString("base64");
+const rAes = await worker.fetch(
+  new Request("https://demo.workers.dev/api/crypto/aes", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: aesKeyB64, plaintext: "sk-secret-value", aad: "org_1:openrouter:v1" }),
+  }),
+  env,
+);
+assert.equal(rAes.status, 200);
+assert.deepEqual(await rAes.json(), { plaintext: "sk-secret-value", tamper_rejected: true });
+
+// 13. RS256 signing (PKCS#1 RSA PRIVATE KEY — GitHub App format)
+const rsaPair = crypto.generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: "pkcs1", format: "pem" },
+  publicKeyEncoding: { type: "spki", format: "pem" },
+});
+const rRs = await worker.fetch(
+  new Request("https://demo.workers.dev/api/crypto/rs256", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ private_key_pem: rsaPair.privateKey, message: "hdr.payload" }),
+  }),
+  env,
+);
+assert.equal(rRs.status, 200);
+const rsData = await rRs.json();
+assert.equal(rsData.ok, true);
+const rsaVerified = crypto.verify(
+  "RSA-SHA256",
+  Buffer.from("hdr.payload"),
+  rsaPair.publicKey,
+  Buffer.from(rsData.sig_b64url, "base64url"),
+);
+assert.equal(rsaVerified, true, "RS256 PKCS#1 signature verifies with public key");
+
+// 14. R2 binary upload + exact binary download
+const binPayload = new Uint8Array([0, 1, 2, 255, 128, 42]);
+const rR2Put = await worker.fetch(
+  new Request("https://demo.workers.dev/api/r2/item", {
+    method: "POST",
+    body: binPayload,
+  }),
+  env,
+);
+assert.equal(rR2Put.status, 201);
+assert.deepEqual(await rR2Put.json(), { ok: true, bytes: 6, size: 6 });
+
+const rR2Get = await worker.fetch(new Request("https://demo.workers.dev/api/r2/item"), env);
+assert.equal(rR2Get.status, 200);
+assert.deepEqual(new Uint8Array(await rR2Get.arrayBuffer()), binPayload);
+
+// 15. Durable Object fetch handoff + RPC call
+const rDoFetch = await worker.fetch(new Request("https://demo.workers.dev/api/do/stream"), env);
+assert.equal(rDoFetch.status, 200);
+assert.deepEqual(await rDoFetch.json(), { do_room: "room-1", path: "/api/do/stream" });
+
+const rDoCall = await worker.fetch(
+  new Request("https://demo.workers.dev/api/do/broadcast", {
+    method: "POST",
+    body: JSON.stringify({ type: "ping" }),
+  }),
+  env,
+);
+assert.equal(rDoCall.status, 200);
+assert.deepEqual(await rDoCall.json(), { ok: true, result: { delivered: 1 }, error: "" });
+assert.deepEqual(doBroadcasts, [{ room: "room-1", ev: { type: "ping" } }]);
+
+// 16. Service Binding fetch_opts + redirect: "manual" + AI Gateway + sleep_ms
+const rSvc = await worker.fetch(new Request("https://demo.workers.dev/api/svc/ping"), env);
+assert.equal(rSvc.status, 200);
+const svcData = await rSvc.json();
+assert.equal(svcData.status, 302);
+assert.equal(svcData.headers.location, "https://evil.invalid");
+
+const rAig = await worker.fetch(new Request("https://demo.workers.dev/api/aig/run"), env);
+assert.equal(rAig.status, 200);
+const aigData = await rAig.json();
+assert.equal(aigData.status, 200);
+assert.equal(aigData.headers["x-aig"], "ok");
+assert.deepEqual(JSON.parse(aigData.body), { gateway: "default", provider: "openrouter" });
+
+const rSleep = await worker.fetch(new Request("https://demo.workers.dev/api/sleep"), env);
+assert.equal(rSleep.status, 200);
+assert.deepEqual(await rSleep.json(), { slept: true });
+
+// 17. Scheduled cron trigger (`scheduled()`)
+const prevCount = mockDb.rows.length;
+await worker.scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, env);
+assert.equal(mockDb.rows.length, prevCount + 1);
+assert.equal(mockDb.rows.at(-1).title, "cron:*/5 * * * *");
+assert.equal(mockDb.rows.at(-1).tag, "cron");
+
+console.log(`[PASS] cloudflare-host.mjs + hello-worker (${wasmBytes.length}B app.wasm): 17/17 suites verified`);
