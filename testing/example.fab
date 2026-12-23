@@ -1,0 +1,183 @@
++++ toml
+locale = "en"
+[routes]
+http = "@example/http"
+
++++ faber
+import from "cloudflare:worker" let cf
+import from "cloudflare:d1" let d1
+
+answer 'http:request' (string payload) → void {
+    let string ? ← payload
+    cf.res_header("X-Method", cf.req_method())
+    cf.respond_text(200, "§:§"(cf.req_path(), cf.req_query_param("hello")))
+}
+
+answer 'http:notes' (string payload) → void {
+    let string ? ← payload
+    d1.query_json("SELECT * FROM notes ORDER BY id", "[]", "http:listed")
+}
+
+answer 'http:listed' (string result) → void {
+    cf.respond_json(200, cf.json_get(result, "rows"))
+}
+
++++ faber test
+import from "./example" let app
+import from "./cf_test" let mock
+import from "cloudflare:worker" let cf
+import from "cloudflare:d1" let d1
+
+describe "native Worker" {
+    test "request" {
+        mock.start()
+        mock.request("POST", "https://example.test/echo?hello=a+b%21&hello=x", "é")
+        mock.header("X-Name", "one")
+        mock.env("DEMO", "")
+        mock.clock(12345, "1970-01-01T00:00:12.345Z")
+        cf.state_set("key", "saved")
+        call 'http:request' ("") ↦ void ⊥ pass
+        assert mock.status() ≡ 200
+        assert mock.body() ≡ "/echo:a b!"
+        assert mock.response_header("x-method") ≡ "POST"
+        assert cf.req_header("x-name") ≡ "one"
+        assert cf.req_body_bytes_len() ≡ 2
+        assert cf.env_has("DEMO")
+        assert cf.state_get("key") ≡ "saved"
+        assert cf.now_s() ≡ 12
+        mock.request("HEAD", "https://example.test/", "")
+        assert cf.state_get("key") ≡ ""
+        assert ¬cf.env_has("DEMO")
+        assert mock.status() ≡ 0
+        call 'http:request' ("") ↦ void ⊥ pass
+        assert mock.body() ≡ ""
+        mock.finish()
+    }
+}
+
+import from "cloudflare:durable" let durable
+import from "cloudflare:r2" let r2
+
+answer 'http:done' (string result) → void {
+    cf.respond_json(201, result)
+}
+
+describe "completion queue" {
+    test "FIFO with fire and forget" {
+        mock.start()
+        mock.request("GET", "https://example.test/", "")
+        mock.expect("fetch", "first")
+        mock.expect("do:call", "")
+        mock.expect("r2:get", "second")
+        cf.fetch_get("https://upstream.invalid/", "http:first")
+        durable.call_rpc("HUB", "name", "broadcast", "{}", "")
+        r2.get("FILES", "a", "http:done")
+        assert mock.calls() ≡ 3
+        assert mock.operation(1) ≡ "do:call"
+        assert mock.argument(1, 2) ≡ "broadcast"
+        assert mock.pending() ≡ 2
+        assert mock.status() ≡ 0
+        assert mock.take("http:first") ≡ "first"
+        let string result ← mock.take("http:done")
+        call 'http:done' (result) ↦ void ⊥ pass
+        assert mock.body() ≡ "second"
+        mock.finish()
+    }
+}
+
+
+describe "SQLite" {
+    test "bound D1 operations" {
+        mock.start()
+        mock.seed("DB", "CREATE TABLE notes(id INTEGER PRIMARY KEY, label TEXT UNIQUE, n INTEGER, optional TEXT)")
+        d1.exec_json("INSERT INTO notes(label,n,optional) VALUES (?,?,?)", «["it's 007",42,null]», "inserted")
+        let string inserted ← mock.take("inserted")
+        assert inserted.contains(«"changes":1»)
+        assert inserted.contains(«"last_row_id":1»)
+        mock.request("GET", "https://example.test/", "")
+        d1.first("SELECT * FROM notes WHERE label=?", ["it's 007"], "found")
+        let string result ← mock.take("found")
+        assert result.contains(«"found":true»)
+        assert result.contains(«"optional":null»)
+        assert result.contains(«"n":42»)
+        d1.query_json("SELECT * FROM notes WHERE n>?", "[99]", "rows")
+        assert mock.take("rows").contains(«"count":0»)
+        d1.exec("INSERT INTO notes(label) VALUES(?)", ["it's 007"], "duplicate")
+        assert mock.take("duplicate").contains(«"ok":false»)
+        mock.finish()
+    }
+}
+
+describe "JSON" {
+    test "paths" {
+        let string data ← «{"a.b":"literal","a":{"b":2},"rows":[{"name":"one"}],"constructor":1}»
+        assert cf.json_get(data, "a.b") ≡ "literal"
+        assert cf.json_get(data, "rows.0.name") ≡ "one"
+        assert cf.json_len(data, "rows") ≡ 1
+        assert ¬cf.json_has(data, "constructor")
+        assert cf.json_keys(data, "a") ≡ «["b"]»
+    }
+}
+
+describe "D1 batch" {
+    test "atomic writes and reads" {
+        mock.start()
+        mock.seed("DB", "CREATE TABLE labels(label TEXT UNIQUE)")
+        d1.batch_json(«[{"sql":"INSERT INTO labels VALUES(?)","params":["a"]},{"sql":"SELECT label FROM labels UNION ALL SELECT 'b'"}]», "saved")
+        let string saved ← mock.take("saved")
+        assert cf.json_get(saved, "results.0.changes") ≡ "1"
+        assert cf.json_get(saved, "results.1.rows.1.label") ≡ "b"
+        d1.batch_json(«[{"sql":"INSERT INTO labels VALUES('b')"},{"sql":"INSERT INTO labels VALUES('a')"}]», "failed")
+        assert cf.json_get(mock.take("failed"), "ok") ≡ "false"
+        d1.query_json("SELECT label FROM labels", "[]", "check")
+        assert cf.json_get(mock.take("check"), "count") ≡ "1"
+        mock.finish()
+    }
+}
+
+describe "platform fixtures" {
+    test "text, binary, and scripted services" {
+        mock.start()
+        mock.request("GET", "https://example.test/", "")
+        assert cf.base64url_decode(cf.base64url_encode("café")) ≡ "café"
+        assert cf.url_decode(cf.url_encode("a+b /")) ≡ "a+b /"
+        mock.expect("random_hex", "01ff")
+        assert cf.random_hex(2) ≡ "01ff"
+        mock.expect("crypto_sha256", "digest")
+        cf.sha256_hex("hello", "done")
+        assert mock.take("done") ≡ "digest"
+        cf.respond_b64(200, "application/octet-stream", "AP8=")
+        assert mock.body_b64() ≡ "AP8="
+        mock.request("GET", "https://example.test/", "")
+        mock.expect("do:fetch", «{"status":202,"body":"forwarded"}»)
+        durable.fetch("HUB", "name")
+        assert mock.status() ≡ 202 and mock.body() ≡ "forwarded"
+        mock.finish()
+    }
+}
+
+describe "JSON types" {
+    test "missing versus explicit null and top-level omission" {
+        let string raw ← «{"z":[null],"a":{"z":1,"b":false}}»
+        assert cf.json_type(raw, "z.0") ≡ "null"
+        assert cf.json_type(raw, "z.1") ≡ "missing"
+        assert cf.json_type(raw, "a.b") ≡ "bool"
+        assert cf.json_canonical_without(raw, "z") ≡ «{"a":{"b":false,"z":1}}»
+    }
+}
+
+describe "migration and callback" {
+    test "query the sample schema and resume the Worker" {
+        mock.start()
+        mock.migrate("DB", "apps/hello-worker/migrations")
+        d1.exec("INSERT INTO notes(title) VALUES (?)", ["007"], "")
+        mock.request("GET", "https://example.test/notes", "")
+        call 'http:notes' ("") ↦ void ⊥ pass
+        assert mock.status() ≡ 0
+        let string result ← mock.take("http:listed")
+        call 'http:listed' (result) ↦ void ⊥ pass
+        assert mock.status() ≡ 200
+        assert cf.json_get(mock.body(), "0.title") ≡ "007"
+        mock.finish()
+    }
+}

@@ -6,6 +6,8 @@ Every Worker app writes **only `.fab` source + `wrangler.jsonc`** — `faber-clo
 
 ## Modules
 
+- **[Native Faber test host](testing/README.md)** runs inline Worker tests on the JIT with local Cloudflare answers, SQLite D1 and scripted services.
+
 - **`cloudflare:worker`** (`src/worker.fab`, scoped `@faberlang/cloudflare:*` external route contracts)
   - Request inspection: `req_method`, `req_url`, `req_origin`, `req_path`, `req_query`, `req_query_param`, `req_header`, `req_body`, `req_body_b64`, `req_body_bytes_len`
   - Environment & secrets: `env_get`, `env_has`

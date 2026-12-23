@@ -11,6 +11,10 @@ echo "check: faber check cloudflare:{worker,d1,r2,durable}"
 "$FABER" check "$ROOT/src/r2.fab"
 "$FABER" check "$ROOT/src/durable.fab"
 
+echo "check: native Worker test host"
+"$FABER" check --deny-warnings "$ROOT/testing/cf_test.fab"
+(cd "$ROOT" && "$FABER" test --deny-warnings --library-home "$LIBRARY_HOME" testing/example.fab)
+
 echo "check: build apps/hello-worker via bin/faber-cloudflare"
 (
   cd "$ROOT/apps/hello-worker"
