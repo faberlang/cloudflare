@@ -26,15 +26,32 @@ fn save(map<string, value> fields) → void {
     } catch err { panic "cannot save host state: §"(err) }
 }
 
+# Keep large bodies and recorded arguments out of the index. Reading a
+# single header must not repeatedly parse the entire request trace. Only
+# internal slot numbers become filenames, never caller-controlled keys.
 fn put(string key, string data) → void {
     mut map<string, value> fields ← load_state()
-    fields[key] ← data ↦ value
-    save(fields)
+    if ¬fields.has(key) {
+        let int next ← fields.keys().length()
+        fields[key] ← next ↦ value
+        save(fields)
+    }
+    let int slot ← (fields.get(key) coalesce null) ↦ int ⊥ -1
+    assert slot ≽ 0
+    do {
+        fs.write_file("§/field-§"(path(), slot), data)
+    } catch err { panic "cannot write host field §"(err) }
 }
 
 fn get(string key) → string {
     let map<string, value> fields ← load_state()
-    return (fields.get(key) coalesce null) ↦ string ⊥ ""
+    if ¬fields.has(key) then return ""
+    let int slot ← (fields.get(key) coalesce null) ↦ int ⊥ -1
+    assert slot ≽ 0
+    do {
+        let string data ← fs.read_file("§/field-§"(path(), slot))
+        return data
+    } catch err { panic "cannot read host field §"(err) }
 }
 
 @ public
@@ -296,17 +313,20 @@ fn literal(value item) → string {
 fn statement(string sql, value params) → list<string> ⇥ string {
     if ¬value.is_list(params) then throw "D1 params_json must be a JSON array"
     if sql.trim() ≡ "" or sql.trim().starts_with(".") then throw "expected SQL"
-    mut list<string> cmds ← [".parameter clear"]
+    mut list<string> cmds ← ["CREATE TEMP TABLE cf_previous_changes AS WITH RECURSIVE counts(n) AS (SELECT changes() WHERE changes() > 0 UNION ALL SELECT n-1 FROM counts WHERE n > 1) SELECT n FROM counts", ".parameter clear"]
     let list<value> items ← params ↦ list<value> ⊥ empty
     for from items let item {
-        cmds.append(".parameter set ?§ §"(cmds.length(), literal(item)))
+        cmds.append(".parameter set ?§ §"(cmds.length() - 1, literal(item)))
     }
-    # An empty SELECT emits no rows in CLI JSON mode. Clear changes() so it
-    # cannot report the previous write or a parameter-table insertion.
-    cmds.append(".parameter init")
-    cmds.append("UPDATE temp.sqlite_parameters SET value=NULL WHERE 0")
+    # Parameter binding itself writes sqlite_parameters. Reproduce the
+    # previous change count with a temporary delete, leaving the Worker SQL
+    # and its parameter indices untouched. CTAS and DROP preserve changes().
+    cmds.append("DELETE FROM temp.cf_previous_changes")
+    cmds.append("DROP TABLE temp.cf_previous_changes")
+    cmds.append("CREATE TEMP TABLE cf_before AS SELECT total_changes() AS n")
     cmds.append(" " + sql)
-    cmds.append("SELECT changes() AS changes, last_insert_rowid() AS last_row_id")
+    cmds.append("SELECT CASE WHEN total_changes() = n THEN 0 ELSE changes() END AS changes, last_insert_rowid() AS last_row_id FROM temp.cf_before")
+    cmds.append("DROP TABLE temp.cf_before")
     return cmds
 }
 

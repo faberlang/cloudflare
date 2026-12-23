@@ -198,3 +198,51 @@ describe "strict completion" {
         mock.finish()
     }
 }
+
+describe "D1 conditional writes" {
+    test "parameter binding preserves SQLite changes across batch statements" {
+        mock.start()
+        mock.seed("DB", "CREATE TABLE queue(id INTEGER PRIMARY KEY, state TEXT); INSERT INTO queue VALUES (1,'new'),(2,'new')")
+        d1.batch_json(«[
+            {"sql":"UPDATE queue SET state=? WHERE state=?","params":["ready","new"]},
+            {"sql":"SELECT changes() as changed WHERE id IS NULL","params":[]}
+        ]», "invalid")
+        assert cf.json_get(mock.take("invalid"), "ok") ≡ "false"
+        d1.batch_json(«[
+            {"sql":"UPDATE queue SET state=? WHERE state=?","params":["ready","new"]},
+            {"sql":"SELECT changes() as changed, ? as tag","params":["two"]},
+            {"sql":"UPDATE queue SET state=? WHERE id=? AND changes()=2","params":["done",1]},
+            {"sql":"UPDATE queue SET state=? WHERE id=?","params":["lost",3]},
+            {"sql":"UPDATE queue SET state=? WHERE changes()=1","params":["wrong"]},
+            {"sql":"SELECT id FROM queue WHERE state='wrong'"},
+            {"sql":"SELECT state FROM queue ORDER BY id"}
+        ]», "conditional")
+        let string result ← mock.take("conditional")
+        assert cf.json_get(result, "results.0.changes") ≡ "2"
+        assert cf.json_get(result, "results.1.rows.0.changed") ≡ "2"
+        assert cf.json_get(result, "results.1.rows.0.tag") ≡ "two"
+        assert cf.json_get(result, "results.2.changes") ≡ "1"
+        assert cf.json_get(result, "results.3.changes") ≡ "0"
+        assert cf.json_get(result, "results.4.changes") ≡ "0"
+        assert cf.json_get(result, "results.5.changes") ≡ "0"
+        assert cf.json_get(result, "results.6.rows.0.state") ≡ "done"
+        assert cf.json_get(result, "results.6.rows.1.state") ≡ "ready"
+        mock.finish()
+    }
+}
+
+describe "request storage" {
+    test "overwriting fields and starting a second request cannot alias values" {
+        mock.start()
+        mock.request("POST", "https://example.test/items", "old")
+        cf.state_set("../arbitrary/key", "large\nbody ü")
+        cf.state_set("other", "unchanged")
+        cf.state_set("../arbitrary/key", "new")
+        assert cf.state_get("../arbitrary/key") ≡ "new"
+        assert cf.state_get("other") ≡ "unchanged"
+        mock.request("GET", "https://example.test/", "")
+        assert cf.state_get("other") ≡ ""
+        assert cf.req_body() ≡ ""
+        mock.finish()
+    }
+}
