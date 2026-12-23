@@ -1,0 +1,554 @@
++++ toml
+locale = "en"
+
++++ faber
+# Native test-only overrides. Each faber test case runs in its own process.
+import from "norma:fs"
+import from "norma:process"
+import from "norma:json"
+import from "norma:value"
+import from "norma:encoding"
+import from "norma:text"
+
+fn path() → string { return ".cf-test-§"(process.pid()) }
+
+fn load_state() → map<string, value> {
+    do {
+        let string raw ← fs.read_file(path() + "/state")
+        return (json.parse(raw) ↦ value) ↦ map<string, value> ⊥ empty
+    } catch err { panic "cannot load host state: §"(err) }
+}
+
+fn save(map<string, value> fields) → void {
+    do {
+        let json doc ← (fields ↦ value) ↦ json
+        fs.write_file(path() + "/state", json.stringify(doc))
+    } catch err { panic "cannot save host state: §"(err) }
+}
+
+fn put(string key, string data) → void {
+    mut map<string, value> fields ← load_state()
+    fields[key] ← data ↦ value
+    save(fields)
+}
+
+fn get(string key) → string {
+    let map<string, value> fields ← load_state()
+    return (fields.get(key) coalesce null) ↦ string ⊥ ""
+}
+
+@ public
+fn start() → void {
+    if fs.exists(path()) then panic "host already started"
+    do {
+        fs.create_dir(path())
+        fs.set_mode(path(), 448)
+    } catch err { panic "cannot create host state: §"(err) }
+    save(empty)
+}
+
+fn number(string key) → int { return get(key) ↦ int ⊥ 0 }
+
+fn idle() → bool {
+    return number("read") ≡ number("write") and number("matched") ≡ number("expected")
+}
+
+@ public
+fn finish() → void {
+    let bool drained ← idle()
+    do { fs.remove_tree(path()) } catch err { panic "cleanup failed §"(err) }
+    assert drained
+}
+
+fn decode(string raw) → string {
+    do { return encoding.decode_url(raw) } catch err { return "" }
+}
+
+fn set_query(string raw) → void {
+    put("query", raw)
+    for from raw.split("&") let pair {
+        if pair ≡ "" then continue
+        let string key ← pair.split("=")[0]
+        let string name ← "param:" + decode(key)
+        if load_state().has(name) then continue
+        put(name, decode(pair.slice(key.length() + 1, pair.length()) ⊥ ""))
+    }
+}
+
+# The database survives across requests. All other fixtures are request-local.
+@ public
+fn request(string method, string url, string body) → void {
+    assert idle()
+    save(empty)
+    let string target ← url.split("#")[0]
+    let string base ← target.split("?")[0]
+    let list<string> parts ← base.split("/")
+    assert parts.length() ≽ 3 and parts[2] ≢ ""
+    let string origin ← "§//§"(parts[0], parts[2])
+    put("origin", origin)
+    put("path", when base ≡ origin then "/" else (base.slice(origin.length(), base.length()) ⊥ ""))
+    put("method", method)
+    put("url", target)
+    put("body", body)
+    set_query(target.slice(base.length() + 1, target.length()) ⊥ "")
+}
+
+@ public
+fn header(string name, string data) → void { put("header:" + name.lowercase(), data) }
+
+@ public
+fn env(string name, string data) → void { put("env:" + name, data) }
+
+@ public
+fn clock(int millis, string iso) → void {
+    put("ms", "§"(millis))
+    put("iso", iso)
+}
+
+@ public
+fn status() → int { return number("status") }
+
+@ public
+fn body() → string { return get("response") }
+
+@ public
+fn response_header(string name) → string { return get("res:" + name.lowercase()) }
+
+fn respond(list<string> args) → void {
+    assert status() ≡ 0
+    put("status", args[0])
+    if response_header("content-type") ≡ "" then put("res:content-type", args[1])
+    if args[0] ≢ "204" and args[0] ≢ "304" and get("method") ≢ "HEAD" then put("response", args[2])
+}
+
+fn blocked(string key) → bool { return key ≡ "__proto__" or key ≡ "prototype" or key ≡ "constructor" }
+
+answer '@faberlang/cloudflare:req_method' () → string { return get("method") }
+answer '@faberlang/cloudflare:req_url' () → string { return get("url") }
+answer '@faberlang/cloudflare:req_origin' () → string { return get("origin") }
+answer '@faberlang/cloudflare:req_path' () → string { return get("path") }
+answer '@faberlang/cloudflare:req_query' () → string { return get("query") }
+answer '@faberlang/cloudflare:req_query_param' (string name) → string { return get("param:" + name) }
+answer '@faberlang/cloudflare:req_header' (string name) → string { return get("header:" + name.lowercase()) }
+answer '@faberlang/cloudflare:req_body' () → string { return get("body") }
+answer '@faberlang/cloudflare:req_body_bytes_len' () → int {
+    let list<b8> bytes ↤ get("body")
+    return bytes.length()
+}
+answer '@faberlang/cloudflare:req_body_b64' () → string {
+    let list<b8> bytes ↤ get("body")
+    return encoding.base64(bytes)
+}
+answer '@faberlang/cloudflare:env_get' (string name) → string {
+    return when blocked(name) then "" else get("env:" + name)
+}
+answer '@faberlang/cloudflare:env_has' (string name) → bool { return ¬blocked(name) and load_state().has("env:" + name) }
+answer '@faberlang/cloudflare:state_get' (string key) → string { return get("state:" + key) }
+answer '@faberlang/cloudflare:state_set' (list<string> args) → void { put("state:" + args[0], args[1]) }
+answer '@faberlang/cloudflare:res_header' (list<string> args) → void {
+    let string old ← response_header(args[0])
+    put("res:" + args[0].lowercase(), when old ≡ "" then args[1] else "§, §"(old, args[1]))
+}
+answer '@faberlang/cloudflare:respond' (list<string> args) → void { respond(args) }
+answer '@faberlang/cloudflare:now_ms' () → int { return number("ms") }
+answer '@faberlang/cloudflare:now_s' () → int { return number("ms") / 1000 }
+answer '@faberlang/cloudflare:now_iso' () → string { return get("iso") }
+answer '@faberlang/cloudflare:timing_safe_eq' (list<string> args) → bool { return args[0] ≡ args[1] }
+
+# A callback remains pending until the test dispatches it. Calls with an
+# empty completion route still consume a fixture and appear in the trace.
+fn wire(value item) → string {
+    do {
+        let json doc ← item ↦ json
+        return json.stringify(doc)
+    } catch err { panic "invalid JSON value §"(err) }
+}
+
+fn parse(string raw) → value {
+    do { return json.parse(raw) ↦ value } catch err { return null }
+}
+
+fn increment(string key) → int {
+    let int n ← number(key)
+    put(key, "§"(n + 1))
+    return n
+}
+
+@ public
+fn expect(string operation, string payload) → void {
+    let int i ← increment("expected")
+    put("expect:§"(i), operation)
+    put("reply:§"(i), payload)
+}
+
+@ public
+fn calls() → int { return number("calls") }
+
+@ public
+fn operation(int i) → string { return get("op:§"(i)) }
+
+@ public
+fn argument(int i, int position) → string {
+    let value args ← parse(get("args:§"(i)))
+    assert position ≽ 0 and position ≺ (args ↦ list<value> ⊥ empty).length()
+    return value.get_index(args, position) ↦ string ⊥ ""
+}
+
+fn record(string name, list<string> args) → void {
+    let int i ← increment("calls")
+    put("op:§"(i), name)
+    put("args:§"(i), wire(args ↦ value))
+}
+
+fn enqueue(string route, string payload) → void {
+    if route ≡ "" then return
+    let int i ← increment("write")
+    put("route:§"(i), route)
+    put("payload:§"(i), payload)
+}
+
+@ public
+fn pending() → int { return number("write") - number("read") }
+
+@ public
+fn next_route() → string { return get("route:§"(number("read"))) }
+
+@ public
+fn take(string route) → string {
+    assert pending() ≻ 0 and route ≡ next_route()
+    return get("payload:§"(increment("read")))
+}
+
+fn fixture(string name, list<string> args) → string {
+    record(name, args)
+    let int i ← increment("matched")
+    if get("expect:§"(i)) ≢ name then panic "unexpected Worker operation § at fixture §"(name, i)
+    return get("reply:§"(i))
+}
+
+fn scripted(string name, list<string> args, string route) → void {
+    enqueue(route, fixture(name, args))
+}
+
+answer '@faberlang/cloudflare:fetch' (list<string> args) → void { scripted("fetch", args, args[4]) }
+answer '@faberlang/cloudflare:fetch_opts' (list<string> args) → void { scripted("fetch_opts", args, args[5]) }
+answer '@faberlang/cloudflare:fetch_cached' (list<string> args) → void { scripted("fetch_cached", args, args[3]) }
+answer '@faberlang/cloudflare:ai_gateway_run' (list<string> args) → void { scripted("ai_gateway_run", args, args[3]) }
+answer '@faberlang/cloudflare/r2:put' (list<string> args) → void { scripted("r2:put", args, args[5]) }
+answer '@faberlang/cloudflare/r2:put_b64' (list<string> args) → void { scripted("r2:put_b64", args, args[5]) }
+answer '@faberlang/cloudflare/r2:get' (list<string> args) → void { scripted("r2:get", args, args[2]) }
+answer '@faberlang/cloudflare/r2:get_b64' (list<string> args) → void { scripted("r2:get_b64", args, args[2]) }
+answer '@faberlang/cloudflare/r2:delete' (list<string> args) → void { scripted("r2:delete", args, args[2]) }
+answer '@faberlang/cloudflare/do:call' (list<string> args) → void { scripted("do:call", args, args[4]) }
+answer '@faberlang/cloudflare:sleep_ms' (list<string> args) → void {
+    record("sleep_ms", args)
+    enqueue(args[1], "")
+}
+
+# SQLite runs in a child process because the 1.39 JIT cannot open native
+# resource leases. Only trusted Worker SQL and migration files belong here.
+fn database(string binding) → string {
+    let list<b8> bytes ↤ binding
+    return "§/d1-§.sqlite"(path(), encoding.hex(bytes))
+}
+
+fn sqlite(string binding, list<string> commands) → string ⇥ string {
+    mut list<string> argv ← ["sqlite3", "-batch", "-bail", "-safe", "-init", "/dev/null", "-json", database(binding), "PRAGMA foreign_keys=ON"]
+    for from commands let command { argv.append(command) }
+    mut value result ← null
+    do { result ← process.capture(argv) } catch err { panic "cannot launch sqlite3: §"(err) }
+    if (value.get(result, "status") ↦ int ⊥ 1) ≢ 0 then throw (value.get(result, "stderr") ↦ string ⊥ "SQLite failed")
+    return (value.get(result, "stdout") ↦ string ⊥ "").trim()
+}
+
+@ public
+fn seed(string binding, string sql) → void {
+    do {
+        let string ? ← sqlite(binding, [" " + sql])
+    } catch err { panic "SQLite setup failed: §"(err) }
+}
+
+@ public
+fn migrate(string binding, string directory) → void {
+    do {
+        let list<string> files ← fs.list_dir(directory)
+        let list<string> ordered ← sort via asc from files let name { return name }
+        for from ordered let name {
+            if name.ends_with(".sql") {
+                let string sql ← fs.read_file(fs.join([directory, name]))
+                seed(binding, sql)
+            }
+        }
+    } catch err { panic "migration failed: §"(err) }
+}
+
+# Encode text as a hex literal for the CLI parameter table. In particular,
+# quotes, newlines and numeric-looking strings must survive binding intact.
+fn literal(value item) → string {
+    if value.is_null(item) then return "NULL"
+    if value.is_bool(item) then return when (item ↦ bool ⊥ false) then "1" else "0"
+    if value.is_int(item) or value.is_float(item) then return wire(item)
+    let string raw ← when value.is_string(item) then (item ↦ string ⊥ "") else wire(item)
+    let list<b8> bytes ↤ raw
+    return «"CAST(X'§' AS TEXT)"»(encoding.hex(bytes))
+}
+
+fn statement(string sql, value params) → list<string> ⇥ string {
+    if ¬value.is_list(params) then throw "D1 params_json must be a JSON array"
+    if sql.trim() ≡ "" or sql.trim().starts_with(".") then throw "expected SQL"
+    mut list<string> cmds ← [".parameter clear"]
+    let list<value> items ← params ↦ list<value> ⊥ empty
+    for from items let item {
+        cmds.append(".parameter set ?§ §"(cmds.length(), literal(item)))
+    }
+    # An empty SELECT emits no rows in CLI JSON mode. Clear changes() so it
+    # cannot report the previous write or a parameter-table insertion.
+    cmds.append(".parameter init")
+    cmds.append("UPDATE temp.sqlite_parameters SET value=NULL WHERE 0")
+    cmds.append(" " + sql)
+    cmds.append("SELECT changes() AS changes, last_insert_rowid() AS last_row_id")
+    return cmds
+}
+
+fn unpack(string output) → list<string> ⇥ string {
+    # sqlite3 -json wraps between rows. Embedded newlines in values are escaped.
+    let list<string> lines ← output.trim().replace(",\n", ",").split("\n")
+    if lines.length() ≻ 2 then throw "expected one D1 statement"
+    for from lines let line {
+        if ¬value.is_list(parse(line)) then throw "unexpected SQLite output"
+    }
+    return lines
+}
+
+fn batch_item(string output) → string ⇥ string {
+    let list<string> lines ← unpack(output)
+    let string rows ← when lines.length() ≡ 1 then "[]" else lines[0]
+    let value meta ← value.get_index(parse(lines[lines.length() - 1]), 0)
+    let string changes ← when lines.length() ≡ 1 then wire(value.get(meta, "changes")) else "0"
+    return «{"ok":true,"rows":§,"changes":§,"last_row_id":§}»(rows, changes, wire(value.get(meta, "last_row_id")))
+}
+
+fn batch(string binding, value specs) → string ⇥ string {
+    if ¬value.is_list(specs) then throw "expected D1 statements"
+    let list<value> items ← specs ↦ list<value> ⊥ empty
+    mut list<string> commands ← ["BEGIN"]
+    for from items let item {
+        let string sql ← value.get(item, "sql") ↦ string ⊥ ""
+        let value params ← value.get(item, "params")
+        let value bindings ← when value.is_null(params) then parse("[]") else params
+        for from statement(sql, bindings) let part { commands.append(part) }
+        commands.append(".print :end")
+    }
+    commands.append("COMMIT")
+    let string raw ← sqlite(binding, commands)
+    let list<string> blocks ← raw.split("\n:end")
+    mut list<string> results ← []
+    for range 0 ‥ items.length() let i {
+        results.append(batch_item(blocks[i]))
+    }
+    return «{"ok":true,"results":[§],"error":""}»(text.join(results, ","))
+}
+
+answer '@faberlang/cloudflare/d1:batch_json' (list<string> args) → void {
+    record("d1:batch", args)
+    do {
+        enqueue(args[2], batch(args[0], parse(args[1])))
+    } catch err {
+        enqueue(args[2], «{"ok":false,"results":[],"error":§}»(wire(err ↦ value)))
+    }
+}
+
+fn d1_result(string kind, string binding, string sql, value params) → string ⇥ string {
+    let list<string> lines ← unpack(sqlite(binding, statement(sql, params)))
+    let string rows ← when lines.length() ≡ 1 then "[]" else lines[0]
+    let value meta ← value.get_index(parse(lines[lines.length() - 1]), 0)
+    let list<value> data ← parse(rows) ↦ list<value> ⊥ empty
+    if kind ≡ "first" {
+        let string first ← when data.length() ≡ 0 then "null" else wire(data[0])
+        return «{"ok":true,"found":§,"row":§,"error":""}»(data.length() ≻ 0, first)
+    }
+    if kind ≡ "exec" {
+        return «{"ok":true,"changes":§,"last_row_id":§,"error":""}»(wire(value.get(meta, "changes")), wire(value.get(meta, "last_row_id")))
+    }
+    return «{"ok":true,"rows":§,"count":§,"error":""}»(rows, data.length())
+}
+
+fn d1_call(string kind, list<string> args, value params, string route) → void {
+    record("d1:" + kind, args)
+    do {
+        enqueue(route, d1_result(kind, args[0], args[1], params))
+    } catch err {
+        enqueue(route, «{"ok":false,"error":§,"rows":[],"count":0,"found":false,"row":null,"changes":0,"last_row_id":0}»(wire(err ↦ value)))
+    }
+}
+
+fn strings(list<string> args) → value {
+    mut list<string> items ← []
+    mut int i ← 3
+    for ∞ while i ≺ args.length() {
+        items.append(args[i])
+        i ← i + 1
+    }
+    return items ↦ value
+}
+
+answer '@faberlang/cloudflare/d1:query_json' (list<string> args) → void { d1_call("query", args, parse(args[2]), args[3]) }
+answer '@faberlang/cloudflare/d1:first_json' (list<string> args) → void { d1_call("first", args, parse(args[2]), args[3]) }
+answer '@faberlang/cloudflare/d1:exec_json' (list<string> args) → void { d1_call("exec", args, parse(args[2]), args[3]) }
+answer '@faberlang/cloudflare/d1:query' (list<string> args) → void { d1_call("query", args, strings(args), args[2]) }
+answer '@faberlang/cloudflare/d1:first' (list<string> args) → void { d1_call("first", args, strings(args), args[2]) }
+answer '@faberlang/cloudflare/d1:exec' (list<string> args) → void { d1_call("exec", args, strings(args), args[2]) }
+
+# Match the Worker's literal-key precedence before dotted path traversal.
+fn resolve(string raw, string key) → value {
+    let value root ← parse(raw)
+    if key ≡ "" then return root
+    let map<string, value> fields ← root ↦ map<string, value> ⊥ empty
+    if ¬blocked(key) and fields.has(key) then return value.get(root, key)
+    for from key.split(".") let part {
+        if blocked(part) then return null
+    }
+    return value.find(root, key)
+}
+
+answer '@faberlang/cloudflare:json_get' (list<string> args) → string {
+    let value item ← resolve(args[0], args[1])
+    if value.is_null(item) then return ""
+    if value.is_string(item) then return item ↦ string ⊥ ""
+    return wire(item)
+}
+answer '@faberlang/cloudflare:json_has' (list<string> args) → bool {
+    return ¬value.is_null(resolve(args[0], args[1]))
+}
+answer '@faberlang/cloudflare:json_len' (list<string> args) → int {
+    let value item ← resolve(args[0], args[1])
+    if value.is_list(item) then return (item ↦ list<value> ⊥ empty).length()
+    if value.is_map(item) then return (item ↦ map<string, value> ⊥ empty).keys().length()
+    if value.is_string(item) then return (item ↦ string ⊥ "").length()
+    return 0
+}
+answer '@faberlang/cloudflare:json_keys' (list<string> args) → string {
+    let map<string, value> fields ← resolve(args[0], args[1]) ↦ map<string, value> ⊥ empty
+    mut list<string> keys ← []
+    for from fields.keys() let key {
+        if ¬blocked(key) then keys.append(key)
+    }
+    return wire(keys ↦ value)
+}
+
+fn b64(string raw) → string {
+    let list<b8> bytes ↤ raw
+    return encoding.base64(bytes)
+}
+
+fn unbase(string raw) → string {
+    do { return encoding.decode_base64(raw.replace("-", "+").replace("_", "/")) ↦ string }
+    catch err { return "" }
+}
+
+answer '@faberlang/cloudflare:base64_encode' (string s) → string { return b64(s) }
+answer '@faberlang/cloudflare:base64_decode' (string s) → string { return unbase(s) }
+answer '@faberlang/cloudflare:b64url_encode' (string s) → string { return b64(s).replace("+", "-").replace("/", "_").replace("=", "") }
+answer '@faberlang/cloudflare:b64url_decode' (string s) → string { return unbase(s) }
+answer '@faberlang/cloudflare:url_encode' (string s) → string {
+    return encoding.encode_url_component(s).replace("%21", "!").replace("%27", "'").replace("%28", "(").replace("%29", ")").replace("%2A", "*")
+}
+answer '@faberlang/cloudflare:url_decode' (string s) → string {
+    do { return encoding.decode_url_component(s) } catch err { return "" }
+}
+answer '@faberlang/cloudflare:log' (string msg) → void { record("log", [msg]) }
+answer '@faberlang/cloudflare:respond_b64' (list<string> args) → void {
+    respond([args[0], args[1], unbase(args[2])])
+    if args[0] ≢ "204" and args[0] ≢ "304" and get("method") ≢ "HEAD" then put("binary", args[2])
+}
+
+@ public
+fn body_b64() → string {
+    if load_state().has("binary") then return get("binary")
+    return b64(body())
+}
+
+fn forward(string name, list<string> args) → void {
+    let value result ← parse(fixture(name, args))
+    let int code ← value.get(result, "status") ↦ int ⊥ 0
+    assert code ≻ 0
+    respond(["§"(code), value.get(result, "type") ↦ string ⊥ "", value.get(result, "body") ↦ string ⊥ ""])
+}
+
+answer '@faberlang/cloudflare:pass_assets' () → void { forward("pass_assets", []) }
+answer '@faberlang/cloudflare/do:fetch' (list<string> args) → void { forward("do:fetch", args) }
+answer '@faberlang/cloudflare:random_hex' (int byte_len) → string {
+    let string result ← fixture("random_hex", ["§"(byte_len)])
+    assert result.length() ≡ byte_len * 2
+    return result
+}
+
+# These scripted calls test orchestration only. They do not verify cryptography.
+answer '@faberlang/cloudflare:crypto_sha256' (list<string> args) → void { scripted("crypto_sha256", args, args[args.length() - 1]) }
+answer '@faberlang/cloudflare:crypto_sha256_b64' (list<string> args) → void { scripted("crypto_sha256_b64", args, args[args.length() - 1]) }
+answer '@faberlang/cloudflare:crypto_sha256_b64url' (list<string> args) → void { scripted("crypto_sha256_b64url", args, args[args.length() - 1]) }
+answer '@faberlang/cloudflare:crypto_hmac_hex' (list<string> args) → void { scripted("crypto_hmac_hex", args, args[args.length() - 1]) }
+answer '@faberlang/cloudflare:crypto_hmac_b64url' (list<string> args) → void { scripted("crypto_hmac_b64url", args, args[args.length() - 1]) }
+answer '@faberlang/cloudflare:crypto_hmac_verify_b64url' (list<string> args) → void { scripted("crypto_hmac_verify_b64url", args, args[args.length() - 1]) }
+answer '@faberlang/cloudflare:crypto_ed25519_verify' (list<string> args) → void { scripted("crypto_ed25519_verify", args, args[args.length() - 1]) }
+answer '@faberlang/cloudflare:crypto_aes_gcm_encrypt' (list<string> args) → void { scripted("crypto_aes_gcm_encrypt", args, args[args.length() - 1]) }
+answer '@faberlang/cloudflare:crypto_aes_gcm_decrypt' (list<string> args) → void { scripted("crypto_aes_gcm_decrypt", args, args[args.length() - 1]) }
+answer '@faberlang/cloudflare:crypto_rs256_sign_pem' (list<string> args) → void { scripted("crypto_rs256_sign_pem", args, args[args.length() - 1]) }
+answer '@faberlang/cloudflare:gzip_b64' (list<string> args) → void { scripted("gzip_b64", args, args[args.length() - 1]) }
+answer '@faberlang/cloudflare:gunzip_b64' (list<string> args) → void { scripted("gunzip_b64", args, args[args.length() - 1]) }
+
+fn present(value parent, string part) → bool {
+    if value.is_map(parent) {
+        let map<string, value> entries ← parent ↦ map<string, value> ⊥ empty
+        return ¬blocked(part) and entries.has(part)
+    }
+    if ¬value.is_list(parent) then return false
+    let int index ← part ↦ int ⊥ -1
+    return index ≽ 0 and index ≺ (parent ↦ list<value> ⊥ empty).length()
+}
+
+fn exists_at(string raw, string key) → bool {
+    if json.try_parse(raw) ⊨ none then return false
+    mut value item ← parse(raw)
+    if key ≡ "" then return true
+    if value.is_map(item) and present(item, key) then return true
+    for from key.split(".") let part {
+        if ¬present(item, part) then return false
+        item ← value.find(item, part)
+    }
+    return true
+}
+
+answer '@faberlang/cloudflare:json_type' (list<string> args) → string {
+    let value item ← resolve(args[0], args[1])
+    if value.is_null(item) then return when exists_at(args[0], args[1]) then "null" else "missing"
+    if value.is_map(item) then return "object"
+    if value.is_list(item) then return "array"
+    if value.is_string(item) then return "string"
+    if value.is_bool(item) then return "bool"
+    return "number"
+}
+
+fn canonical(value item, string omit) → string {
+    mut list<string> parts ← []
+    if value.is_list(item) {
+        let list<value> items ← item ↦ list<value> ⊥ empty
+        for from items let child { parts.append(canonical(child, "")) }
+        return "[§]"(text.join(parts, ","))
+    }
+    if value.is_map(item) {
+        let map<string, value> entries ← item ↦ map<string, value> ⊥ empty
+        let list<string> keys ← sort via asc from entries.keys() let key { return key }
+        for from keys let key {
+            if omit ≢ "" and key ≡ omit then continue
+            parts.append("§:§"(wire(key ↦ value), canonical(value.get(item, key), "")))
+        }
+        return "{§}"(text.join(parts, ","))
+    }
+    return wire(item)
+}
+
+answer '@faberlang/cloudflare:json_canonical' (list<string> args) → string {
+    if json.try_parse(args[0]) ⊨ none then return ""
+    return canonical(parse(args[0]), args[1])
+}
