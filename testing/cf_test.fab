@@ -301,6 +301,10 @@ fn statement(string sql, value params) → list<string> ⇥ string {
     for from items let item {
         cmds.append(".parameter set ?§ §"(cmds.length(), literal(item)))
     }
+    # An empty SELECT emits no rows in CLI JSON mode. Clear changes() so it
+    # cannot report the previous write or a parameter-table insertion.
+    cmds.append(".parameter init")
+    cmds.append("UPDATE temp.sqlite_parameters SET value=NULL WHERE 0")
     cmds.append(" " + sql)
     cmds.append("SELECT changes() AS changes, last_insert_rowid() AS last_row_id")
     return cmds

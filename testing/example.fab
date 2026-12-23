@@ -123,10 +123,12 @@ describe "D1 batch" {
     test "atomic writes and reads" {
         mock.start()
         mock.seed("DB", "CREATE TABLE labels(label TEXT UNIQUE)")
-        d1.batch_json(«[{"sql":"INSERT INTO labels VALUES(?)","params":["a"]},{"sql":"SELECT label FROM labels UNION ALL SELECT 'b'"}]», "saved")
+        d1.batch_json(«[{"sql":"INSERT INTO labels VALUES(?)","params":["a"]},{"sql":"SELECT label FROM labels UNION ALL SELECT 'b'"},{"sql":"SELECT label FROM labels WHERE label=?","params":["absent"]}]», "saved")
         let string saved ← mock.take("saved")
         assert cf.json_get(saved, "results.0.changes") ≡ "1"
         assert cf.json_get(saved, "results.1.rows.1.label") ≡ "b"
+        assert cf.json_get(saved, "results.2.changes") ≡ "0"
+        assert cf.json_get(saved, "results.2.rows") ≡ "[]"
         d1.batch_json(«[{"sql":"INSERT INTO labels VALUES('b')"},{"sql":"INSERT INTO labels VALUES('a')"}]», "failed")
         assert cf.json_get(mock.take("failed"), "ok") ≡ "false"
         d1.query_json("SELECT label FROM labels", "[]", "check")
@@ -178,6 +180,21 @@ describe "migration and callback" {
         call 'http:listed' (result) ↦ void ⊥ pass
         assert mock.status() ≡ 200
         assert cf.json_get(mock.body(), "0.title") ≡ "007"
+        mock.finish()
+    }
+}
+
+describe "strict completion" {
+    test "reject unused fixtures" expect_failure {
+        mock.start()
+        mock.expect("fetch", "unused")
+        mock.finish()
+    }
+
+    test "reject undelivered callbacks" expect_failure {
+        mock.start()
+        mock.expect("fetch", "pending")
+        cf.fetch_get("https://upstream.invalid/", "http:done")
         mock.finish()
     }
 }
