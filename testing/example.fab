@@ -120,6 +120,17 @@ describe "JSON" {
 }
 
 describe "D1 batch" {
+    test "empty read after multi-row update" {
+        mock.start()
+        mock.seed("DB", "CREATE TABLE queue(id INTEGER, status TEXT); INSERT INTO queue VALUES (1, 'pending'), (2, 'pending')")
+        d1.batch_json(«[{"sql":"UPDATE queue SET status='done'"},{"sql":"SELECT id FROM queue WHERE id=99"}]», "updated")
+        let string updated ← mock.take("updated")
+        assert cf.json_get(updated, "results.0.changes") ≡ "2"
+        assert cf.json_get(updated, "results.1.changes") ≡ "0"
+        assert cf.json_get(updated, "results.1.rows") ≡ "[]"
+        mock.finish()
+    }
+
     test "atomic writes and reads" {
         mock.start()
         mock.seed("DB", "CREATE TABLE labels(label TEXT UNIQUE)")
