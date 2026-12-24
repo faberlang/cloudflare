@@ -270,7 +270,7 @@ fn database(string binding) → string {
 }
 
 fn sqlite(string binding, list<string> commands) → string ⇥ string {
-    mut list<string> argv ← ["sqlite3", "-batch", "-bail", "-safe", "-init", "/dev/null", "-json", database(binding), "PRAGMA foreign_keys=ON"]
+    mut list<string> argv ← ["sqlite3", "-batch", "-bail", "-safe", "-init", "/dev/null", "-json", database(binding), "PRAGMA synchronous=OFF", "PRAGMA temp_store=MEMORY", "PRAGMA foreign_keys=ON"]
     for from commands let command { argv.append(command) }
     mut value result ← null
     do { result ← process.capture(argv) } catch err { panic "cannot launch sqlite3: §"(err) }
@@ -290,11 +290,15 @@ fn migrate(string binding, string directory) → void {
     do {
         let list<string> files ← fs.list_dir(directory)
         let list<string> ordered ← sort via asc from files let name { return name }
+        mut list<string> cmds ← []
         for from ordered let name {
             if name.ends_with(".sql") {
                 let string sql ← fs.read_file(fs.join([directory, name]))
-                seed(binding, sql)
+                cmds.append(" " + sql)
             }
+        }
+        if cmds.length() ≻ 0 {
+            let string ? ← sqlite(binding, cmds)
         }
     } catch err { panic "migration failed: §"(err) }
 }
