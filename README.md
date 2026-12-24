@@ -4,6 +4,14 @@ Pure-Faber Cloudflare Workers & D1 library and zero-boilerplate build tool targe
 
 Every Worker app writes **only `.fab` source + `wrangler.jsonc`** — `faber-cloudflare build` compiles your Faber package to `dist/app.wasm` and automatically emits `dist/worker.mjs`, `dist/cloudflare-host.mjs`, and `dist/wasm-core.mjs` for `wrangler dev` and `wrangler deploy`.
 
+The build copies the Wasm runtime into both the Worker output and any separate
+client output. Faber 1.39.x uses the original single-file runtime. Newer builds
+also need `vector.mjs` and `tensor.mjs`. Deploy those files beside `wasm-core.mjs`.
+
+The current runtime comes from [Faber's Wasm runtime](https://github.com/faberlang/faber/tree/aa8a97c91d199b8d6f592742b6285ae27c4c9e9d/emitters/wasm/runtime).
+When updating it, copy `core.mjs` as `runtime/wasm-core.mjs` and copy
+`vector.mjs` and `tensor.mjs` alongside it from the same revision.
+
 ## Modules
 
 - **[Native Faber test host](testing/README.md)** runs inline Worker tests on the JIT with local Cloudflare answers, SQLite D1 and scripted services.
