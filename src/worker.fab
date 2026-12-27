@@ -27,7 +27,7 @@ answer '@faberlang/cloudflare:req_query_param' (string name) external → string
 answer '@faberlang/cloudflare:req_header' (string name) external → string
 answer '@faberlang/cloudflare:req_body' () external → string
 answer '@faberlang/cloudflare:req_body_b64' () external → string
-answer '@faberlang/cloudflare:req_body_bytes_len' () external → int
+answer '@faberlang/cloudflare:req_body_bytes_len' () external → signed
 
 answer '@faberlang/cloudflare:env_get' (string name) external → string
 answer '@faberlang/cloudflare:env_has' (string name) external → bool
@@ -47,16 +47,16 @@ answer '@faberlang/cloudflare:state_set' (list<string> args) external → void
 answer '@faberlang/cloudflare:log' (string msg) external → void
 
 answer '@faberlang/cloudflare:json_get' (list<string> args) external → string
-answer '@faberlang/cloudflare:json_len' (list<string> args) external → int
+answer '@faberlang/cloudflare:json_len' (list<string> args) external → signed
 answer '@faberlang/cloudflare:json_has' (list<string> args) external → bool
 answer '@faberlang/cloudflare:json_keys' (list<string> args) external → string
 answer '@faberlang/cloudflare:json_type' (list<string> args) external → string
 answer '@faberlang/cloudflare:json_canonical' (list<string> args) external → string
 
-answer '@faberlang/cloudflare:now_ms' () external → int
-answer '@faberlang/cloudflare:now_s' () external → int
+answer '@faberlang/cloudflare:now_ms' () external → signed
+answer '@faberlang/cloudflare:now_s' () external → signed
 answer '@faberlang/cloudflare:now_iso' () external → string
-answer '@faberlang/cloudflare:random_hex' (int byte_len) external → string
+answer '@faberlang/cloudflare:random_hex' (signed byte_len) external → string
 answer '@faberlang/cloudflare:url_encode' (string s) external → string
 answer '@faberlang/cloudflare:url_decode' (string s) external → string
 answer '@faberlang/cloudflare:base64_encode' (string s) external → string
@@ -127,8 +127,8 @@ fn req_body_b64() → string {
 }
 
 @ public
-fn req_body_bytes_len() → int {
-    return call '@faberlang/cloudflare:req_body_bytes_len' ↦ int ⊥ 0
+fn req_body_bytes_len() → signed {
+    return call '@faberlang/cloudflare:req_body_bytes_len' ↦ signed ⊥ 0
 }
 
 # --- Environment bindings & secrets -----------------------------------
@@ -151,32 +151,32 @@ fn res_header(string name, string value) → void {
 }
 
 @ public
-fn respond(int status, string content_type, string body) → void {
+fn respond(signed status, string content_type, string body) → void {
     call '@faberlang/cloudflare:respond' ([«§»(status), content_type, body]) ↦ void ⊥ pass
 }
 
 @ public
-fn respond_b64(int status, string content_type, string body_b64) → void {
+fn respond_b64(signed status, string content_type, string body_b64) → void {
     call '@faberlang/cloudflare:respond_b64' ([«§»(status), content_type, body_b64]) ↦ void ⊥ pass
 }
 
 @ public
-fn respond_html(int status, string html) → void {
+fn respond_html(signed status, string html) → void {
     respond(status, "text/html; charset=utf-8", html)
 }
 
 @ public
-fn respond_json(int status, string json_body) → void {
+fn respond_json(signed status, string json_body) → void {
     respond(status, "application/json; charset=utf-8", json_body)
 }
 
 @ public
-fn respond_text(int status, string text) → void {
+fn respond_text(signed status, string text) → void {
     respond(status, "text/plain; charset=utf-8", text)
 }
 
 @ public
-fn redirect(string location, int status) → void {
+fn redirect(string location, signed status) → void {
     res_header("location", location)
     respond(status, "text/plain; charset=utf-8", "")
 }
@@ -204,7 +204,7 @@ fn fetch_opts(string method, string url, string headers_json, string body, strin
 }
 
 @ public
-fn fetch_get_cached(string url, string headers_json, int ttl_seconds, string done_route) → void {
+fn fetch_get_cached(string url, string headers_json, signed ttl_seconds, string done_route) → void {
     call '@faberlang/cloudflare:fetch_cached' ([url, headers_json, «§»(ttl_seconds), done_route]) ↦ void ⊥ pass
 }
 
@@ -238,8 +238,8 @@ fn json_get(string json_str, string dot_path) → string {
 }
 
 @ public
-fn json_len(string json_str, string dot_path) → int {
-    return call '@faberlang/cloudflare:json_len' ([json_str, dot_path]) ↦ int ⊥ 0
+fn json_len(string json_str, string dot_path) → signed {
+    return call '@faberlang/cloudflare:json_len' ([json_str, dot_path]) ↦ signed ⊥ 0
 }
 
 @ public
@@ -276,13 +276,13 @@ fn json_canonical_without(string json_str, string omit_key) → string {
 # --- Host clock, CSPRNG, URL, Base64/Base64URL, timing, & sleep -------
 
 @ public
-fn now_ms() → int {
-    return call '@faberlang/cloudflare:now_ms' ↦ int ⊥ 0
+fn now_ms() → signed {
+    return call '@faberlang/cloudflare:now_ms' ↦ signed ⊥ 0
 }
 
 @ public
-fn now_s() → int {
-    return call '@faberlang/cloudflare:now_s' ↦ int ⊥ 0
+fn now_s() → signed {
+    return call '@faberlang/cloudflare:now_s' ↦ signed ⊥ 0
 }
 
 @ public
@@ -291,7 +291,7 @@ fn now_iso() → string {
 }
 
 @ public
-fn random_hex(int byte_len) → string {
+fn random_hex(signed byte_len) → string {
     return call '@faberlang/cloudflare:random_hex' (byte_len) ↦ string ⊥ ""
 }
 
@@ -331,7 +331,7 @@ fn timing_safe_eq(string a, string b) → bool {
 }
 
 @ public
-fn sleep_ms(int ms, string done_route) → void {
+fn sleep_ms(signed ms, string done_route) → void {
     call '@faberlang/cloudflare:sleep_ms' ([«§»(ms), done_route]) ↦ void ⊥ pass
 }
 
