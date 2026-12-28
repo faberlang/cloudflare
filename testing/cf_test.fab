@@ -138,7 +138,7 @@ fn respond(list<string> args) → void {
     if args[0] ≢ "204" and args[0] ≢ "304" and get("method") ≢ "HEAD" then put("response", args[2])
 }
 
-fn blocked(string key) → bool { return key ≡ "__proto__" or key ≡ "prototype" or key ≡ "constructor" }
+fn blocked(string key) → bool { return key ∈ ["__proto__", "prototype", "constructor"] }
 
 answer '@faberlang/cloudflare:req_method' () → string { return get("method") }
 answer '@faberlang/cloudflare:req_url' () → string { return get("url") }

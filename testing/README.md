@@ -1,6 +1,6 @@
 # Native Worker tests
 
-[cf_test.fab](cf_test.fab) supplies test-only answers for the scoped Cloudflare contracts. [example.fab](example.fab) exercises a Worker through those contracts on the Faber 1.39 JIT. Run it from this repository with a library parent containing the `cloudflare` checkout.
+[cf_test.fab](cf_test.fab) supplies test-only answers for the scoped Cloudflare contracts. [example.fab](example.fab) exercises a Worker through those contracts on the Faber 1.43 JIT. Run it from this repository with a library parent containing the `cloudflare` checkout.
 
 ```sh
 faber test --library-home "$LIBRARY_HOME" testing/example.fab

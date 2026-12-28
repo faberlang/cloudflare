@@ -1,11 +1,12 @@
 # Cloudflare for Faber (`cloudflare:*`)
 
-Pure-Faber Cloudflare Workers & D1 library and zero-boilerplate build tool targeting WebAssembly 1.0 (`faber-emit-wasm`).
+Pure-Faber Cloudflare Workers & D1 library and zero-boilerplate build tool targeting WebAssembly 1.0 (`faber emit -t wasm`, bundled in-process in Faber 1.43.0+).
 
 Every Worker app writes **only `.fab` source + `wrangler.jsonc`** — `faber-cloudflare build` compiles your Faber package to `dist/app.wasm` and automatically emits `dist/worker.mjs`, `dist/cloudflare-host.mjs`, and `dist/wasm-core.mjs` for `wrangler dev` and `wrangler deploy`.
 
 The build copies the Wasm runtime into both the Worker output and any separate
-client output. Faber 1.39.x uses the original single-file runtime. Newer builds
+client output. Faber 1.39.x uses the original single-file runtime (`wasm-core-1.39.mjs`
+fallback retained in `bin/faber-cloudflare`). Newer builds (including Faber 1.43.0+)
 also need `vector.mjs` and `tensor.mjs`. Deploy those files beside `wasm-core.mjs`.
 
 The current runtime comes from [Faber's Wasm runtime](https://github.com/faberlang/faber/tree/aa8a97c91d199b8d6f592742b6285ae27c4c9e9d/emitters/wasm/runtime).

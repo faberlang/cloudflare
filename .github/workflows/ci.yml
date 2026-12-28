@@ -14,8 +14,7 @@ jobs:
     timeout-minutes: 10
     env:
       TRIPLE: x86_64-unknown-linux-gnu
-      FABER_TAG: faber-v1.39.0
-      WASM_EMITTER_TAG: faber-emit-wasm-v1.39.0
+      FABER_TAG: faber-v1.43.0
     steps:
       - name: Checkout cloudflare
         uses: actions/checkout@v4
@@ -33,28 +32,19 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install faber (${{ env.FABER_TAG }}) and faber-emit-wasm (${{ env.WASM_EMITTER_TAG }})
+      - name: Install faber (${{ env.FABER_TAG }})
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/faber"
-          w="$RUNNER_TEMP/faber-emit-wasm"
-          mkdir -p "$d" "$w" "$HOME/.faber/emitters"
+          mkdir -p "$d"
           gh release download "$FABER_TAG" --repo faberlang/releases --dir "$d" \
             --pattern "faber-v*-$TRIPLE.tar.gz" \
             --pattern "faber-v*-$TRIPLE.tar.gz.sha256"
           (cd "$d" && sha256sum -c ./*.tar.gz.sha256)
           tar xzf "$d"/*.tar.gz -C "$d"
           echo "$d/bin" >> "$GITHUB_PATH"
-
-          gh release download "$WASM_EMITTER_TAG" --repo faberlang/releases --dir "$w" \
-            --pattern "faber-emit-wasm-v*-$TRIPLE.tar.gz" \
-            --pattern "faber-emit-wasm-v*-$TRIPLE.tar.gz.sha256"
-          (cd "$w" && sha256sum -c ./*.tar.gz.sha256)
-          tar xzf "$w"/*.tar.gz -C "$w"
-          cp "$w/bin/faber-emit-wasm" "$HOME/.faber/emitters/faber-emit-wasm"
-          chmod +x "$HOME/.faber/emitters/faber-emit-wasm"
 
       - name: Run cloudflare checks and tests
         run: |

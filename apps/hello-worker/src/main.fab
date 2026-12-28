@@ -81,7 +81,7 @@ fn handle_notes_post() → void {
 
 fn handle_crypto_roundtrip() → void {
     let string nonce ← cf.random_hex(8)
-    let int now_sec ← cf.now_s()
+    let signed now_sec ← cf.now_s()
     let string payload ← cf.base64url_encode(«{"nonce":§,"ts":§}»(cf.json_quote(nonce), now_sec))
     cf.state_set("payload", payload)
     cf.state_set("nonce", nonce)
@@ -212,7 +212,7 @@ fn dispatch_post(string path) → void {
 
     if path ≡ "/api/r2/item" {
         let string b64 ← cf.req_body_b64()
-        let int blen ← cf.req_body_bytes_len()
+        let signed blen ← cf.req_body_bytes_len()
         cf.state_set("r2_len", «§»(blen))
         r2.put_b64("BUCKET", "demo/bin", b64, "application/octet-stream", «{"source":"test"}», "r2t:put")
         return
@@ -266,7 +266,7 @@ answer 'notes:created' (string res_json) → void {
 
 answer 'notes:listed' (string res_json) → void {
     let string ok ← cf.json_get(res_json, "ok")
-    let int status ← when ok ≡ "true" then 200 else 500
+    let signed status ← when ok ≡ "true" then 200 else 500
     cf.respond_json(status, res_json)
 }
 
@@ -344,7 +344,7 @@ answer 'aes:dec_bad' (string bad_json) → void {
 }
 
 answer 'rs:signed' (string res_json) → void {
-    let int status ← when cf.json_get(res_json, "ok") ≡ "true" then 200 else 400
+    let signed status ← when cf.json_get(res_json, "ok") ≡ "true" then 200 else 400
     cf.respond_json(status, res_json)
 }
 

@@ -8,13 +8,12 @@ cf = "@faberlang/cloudflare"
 # Route-backed Cloudflare Workers facade for WebAssembly 1.0 apps paired with
 # `runtime/cloudflare-host.mjs`.
 #
-# Every host call uses a typed, scoped external route contract under
-# `@faberlang/cloudflare` (`answer '@faberlang/cloudflare:*' (...) external → ...`). Implement
-# `answer 'http:request' (string path) → void { … }` as your Worker request
+# Host calls use typed, scoped `@faberlang/cloudflare:*` external routes.
+# Implement `answer 'http:request' (string path) → void { … }` as your request
 # entry point (and optionally `answer 'cf:scheduled' (string meta) → void`),
-# inspect the request with `req_*`, call async `fetch_*`, `cloudflare:d1`,
-# `cloudflare:r2`, or `cloudflare:durable` helpers as needed, and finish every HTTP
-# request by calling `respond*`, `redirect`, `pass_to_assets`, or `durable.fetch`.
+# inspect requests with `req_*`, call async `fetch_*`, `cloudflare:d1`,
+# `cloudflare:r2`, or `cloudflare:durable`, and finish every HTTP request with
+# `respond*`, `redirect`, `pass_to_assets`, or `durable.fetch`.
 
 # --- External host route contracts (`@faberlang/cloudflare:*`) --------
 
