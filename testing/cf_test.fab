@@ -32,11 +32,11 @@ fn save(map<string, value> fields) → void {
 fn put(string key, string data) → void {
     mut map<string, value> fields ← load_state()
     if ¬fields.has(key) {
-        let int next ← fields.keys().length()
+        let signed next ← fields.keys().length()
         fields[key] ← next ↦ value
         save(fields)
     }
-    let int slot ← (fields.get(key) coalesce null) ↦ int ⊥ -1
+    let signed slot ← (fields.get(key) coalesce null) ↦ signed ⊥ -1
     assert slot ≽ 0
     do {
         fs.write_file("§/field-§"(path(), slot), data)
@@ -46,7 +46,7 @@ fn put(string key, string data) → void {
 fn get(string key) → string {
     let map<string, value> fields ← load_state()
     if ¬fields.has(key) then return ""
-    let int slot ← (fields.get(key) coalesce null) ↦ int ⊥ -1
+    let signed slot ← (fields.get(key) coalesce null) ↦ signed ⊥ -1
     assert slot ≽ 0
     do {
         let string data ← fs.read_file("§/field-§"(path(), slot))
@@ -64,7 +64,7 @@ fn start() → void {
     save(empty)
 }
 
-fn number(string key) → int { return get(key) ↦ int ⊥ 0 }
+fn number(string key) → signed { return get(key) ↦ signed ⊥ 0 }
 
 fn idle() → bool {
     return number("read") ≡ number("write") and number("matched") ≡ number("expected")
@@ -117,13 +117,13 @@ fn header(string name, string data) → void { put("header:" + name.lowercase(),
 fn env(string name, string data) → void { put("env:" + name, data) }
 
 @ public
-fn clock(int millis, string iso) → void {
+fn clock(signed millis, string iso) → void {
     put("ms", "§"(millis))
     put("iso", iso)
 }
 
 @ public
-fn status() → int { return number("status") }
+fn status() → signed { return number("status") }
 
 @ public
 fn body() → string { return get("response") }
@@ -138,7 +138,7 @@ fn respond(list<string> args) → void {
     if args[0] ≢ "204" and args[0] ≢ "304" and get("method") ≢ "HEAD" then put("response", args[2])
 }
 
-fn blocked(string key) → bool { return key ≡ "__proto__" or key ≡ "prototype" or key ≡ "constructor" }
+fn blocked(string key) → bool { return key ∈ ["__proto__", "prototype", "constructor"] }
 
 answer '@faberlang/cloudflare:req_method' () → string { return get("method") }
 answer '@faberlang/cloudflare:req_url' () → string { return get("url") }
@@ -148,7 +148,7 @@ answer '@faberlang/cloudflare:req_query' () → string { return get("query") }
 answer '@faberlang/cloudflare:req_query_param' (string name) → string { return get("param:" + name) }
 answer '@faberlang/cloudflare:req_header' (string name) → string { return get("header:" + name.lowercase()) }
 answer '@faberlang/cloudflare:req_body' () → string { return get("body") }
-answer '@faberlang/cloudflare:req_body_bytes_len' () → int {
+answer '@faberlang/cloudflare:req_body_bytes_len' () → signed {
     let list<b8> bytes ↤ get("body")
     return bytes.length()
 }
@@ -167,8 +167,8 @@ answer '@faberlang/cloudflare:res_header' (list<string> args) → void {
     put("res:" + args[0].lowercase(), when old ≡ "" then args[1] else "§, §"(old, args[1]))
 }
 answer '@faberlang/cloudflare:respond' (list<string> args) → void { respond(args) }
-answer '@faberlang/cloudflare:now_ms' () → int { return number("ms") }
-answer '@faberlang/cloudflare:now_s' () → int { return number("ms") / 1000 }
+answer '@faberlang/cloudflare:now_ms' () → signed { return number("ms") }
+answer '@faberlang/cloudflare:now_s' () → signed { return number("ms") / 1000 }
 answer '@faberlang/cloudflare:now_iso' () → string { return get("iso") }
 answer '@faberlang/cloudflare:timing_safe_eq' (list<string> args) → bool { return args[0] ≡ args[1] }
 
@@ -185,47 +185,47 @@ fn parse(string raw) → value {
     do { return json.parse(raw) ↦ value } catch err { return null }
 }
 
-fn increment(string key) → int {
-    let int n ← number(key)
+fn increment(string key) → signed {
+    let signed n ← number(key)
     put(key, "§"(n + 1))
     return n
 }
 
 @ public
 fn expect(string operation, string payload) → void {
-    let int i ← increment("expected")
+    let signed i ← increment("expected")
     put("expect:§"(i), operation)
     put("reply:§"(i), payload)
 }
 
 @ public
-fn calls() → int { return number("calls") }
+fn calls() → signed { return number("calls") }
 
 @ public
-fn operation(int i) → string { return get("op:§"(i)) }
+fn operation(signed i) → string { return get("op:§"(i)) }
 
 @ public
-fn argument(int i, int position) → string {
+fn argument(signed i, signed position) → string {
     let value args ← parse(get("args:§"(i)))
     assert position ≽ 0 and position ≺ (args ↦ list<value> ⊥ empty).length()
     return value.get_index(args, position) ↦ string ⊥ ""
 }
 
 fn record(string name, list<string> args) → void {
-    let int i ← increment("calls")
+    let signed i ← increment("calls")
     put("op:§"(i), name)
     put("args:§"(i), wire(args ↦ value))
 }
 
 fn enqueue(string route, string payload) → void {
     if route ≡ "" then return
-    let int i ← increment("write")
+    let signed i ← increment("write")
     put("route:§"(i), route)
     put("payload:§"(i), payload)
 }
 
 @ public
-fn pending() → int { return number("write") - number("read") }
+fn pending() → signed { return number("write") - number("read") }
 
 @ public
 fn next_route() → string { return get("route:§"(number("read"))) }
@@ -238,7 +238,7 @@ fn take(string route) → string {
 
 fn fixture(string name, list<string> args) → string {
     record(name, args)
-    let int i ← increment("matched")
+    let signed i ← increment("matched")
     if get("expect:§"(i)) ≢ name then panic "unexpected Worker operation § at fixture §"(name, i)
     return get("reply:§"(i))
 }
@@ -274,7 +274,7 @@ fn sqlite(string binding, list<string> commands) → string ⇥ string {
     for from commands let command { argv.append(command) }
     mut value result ← null
     do { result ← process.capture(argv) } catch err { panic "cannot launch sqlite3: §"(err) }
-    if (value.get(result, "status") ↦ int ⊥ 1) ≢ 0 then throw (value.get(result, "stderr") ↦ string ⊥ "SQLite failed")
+    if (value.get(result, "status") ↦ signed ⊥ 1) ≢ 0 then throw (value.get(result, "stderr") ↦ string ⊥ "SQLite failed")
     return (value.get(result, "stdout") ↦ string ⊥ "").trim()
 }
 
@@ -408,7 +408,7 @@ fn d1_call(string kind, list<string> args, value params, string route) → void 
 
 fn strings(list<string> args) → value {
     mut list<string> items ← []
-    mut int i ← 3
+    mut signed i ← 3
     for ∞ while i ≺ args.length() {
         items.append(args[i])
         i ← i + 1
@@ -444,7 +444,7 @@ answer '@faberlang/cloudflare:json_get' (list<string> args) → string {
 answer '@faberlang/cloudflare:json_has' (list<string> args) → bool {
     return ¬value.is_null(resolve(args[0], args[1]))
 }
-answer '@faberlang/cloudflare:json_len' (list<string> args) → int {
+answer '@faberlang/cloudflare:json_len' (list<string> args) → signed {
     let value item ← resolve(args[0], args[1])
     if value.is_list(item) then return (item ↦ list<value> ⊥ empty).length()
     if value.is_map(item) then return (item ↦ map<string, value> ⊥ empty).keys().length()
@@ -494,14 +494,14 @@ fn body_b64() → string {
 
 fn forward(string name, list<string> args) → void {
     let value result ← parse(fixture(name, args))
-    let int code ← value.get(result, "status") ↦ int ⊥ 0
+    let signed code ← value.get(result, "status") ↦ signed ⊥ 0
     assert code ≻ 0
     respond(["§"(code), value.get(result, "type") ↦ string ⊥ "", value.get(result, "body") ↦ string ⊥ ""])
 }
 
 answer '@faberlang/cloudflare:pass_assets' () → void { forward("pass_assets", []) }
 answer '@faberlang/cloudflare/do:fetch' (list<string> args) → void { forward("do:fetch", args) }
-answer '@faberlang/cloudflare:random_hex' (int byte_len) → string {
+answer '@faberlang/cloudflare:random_hex' (signed byte_len) → string {
     let string result ← fixture("random_hex", ["§"(byte_len)])
     assert result.length() ≡ byte_len * 2
     return result
@@ -527,7 +527,7 @@ fn present(value parent, string part) → bool {
         return ¬blocked(part) and entries.has(part)
     }
     if ¬value.is_list(parent) then return false
-    let int index ← part ↦ int ⊥ -1
+    let signed index ← part ↦ signed ⊥ -1
     return index ≽ 0 and index ≺ (parent ↦ list<value> ⊥ empty).length()
 }
 
