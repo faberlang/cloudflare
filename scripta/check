@@ -25,4 +25,7 @@ echo "check: build apps/hello-worker via bin/faber-cloudflare"
 echo "check: run Node Worker + mock D1/R2/DO/AI/Cron integration suite"
 node "$ROOT/tests/worker-host.test.mjs"
 
+echo "check: run Node arena Worker suite (skips unless FABER_EMIT_WASM_BIN is set)"
+node "$ROOT/tests/arena-worker.test.mjs"
+
 echo "check: green"
